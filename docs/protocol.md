@@ -148,7 +148,7 @@ path from it before saving.
 { "type": "CLIP_FILE_OFFER", "id": "660e8400-…", "sha256": "9f86d081…", "filename": "architecture.pdf", "mimeType": "application/pdf", "size": 2457600, "ts": 1733700005000 }
 ```
 
-`CONTROL_MODE` (Phase 3) opens or closes an input route from the sender (the
+`CONTROL_MODE` opens or closes an input route from the sender (the
 controller) to one `target` device. The hub keeps at most one controller per
 target: a new controller takes the target over, and the previous one receives
 `active: false` with `reason: "taken_over"`. When either side disconnects, the
@@ -162,7 +162,7 @@ hub ends the route and tells the other side (`controller_disconnected` or
 
 The target receives the same frame with `from` set to the controller.
 
-### Binary frames (input, Phase 3)
+### Binary frames (input)
 
 Input events are fixed-length big-endian packets. The hub never parses them. A
 binary frame from a controller goes to its current target, and a binary frame
@@ -172,12 +172,49 @@ from a target goes back to its controller. Without a route the hub drops it.
 | --- | --- | --- | --- |
 | `0x01` | MOUSE_MOVE | dx Int16, dy Int16 | 5 |
 | `0x02` | MOUSE_BUTTON | button UInt8 (1 left, 2 right, 3 middle), action UInt8 (0 up, 1 down) | 3 |
-| `0x03` | MOUSE_SCROLL | vx Int16, vy Int16 | 5 |
-| `0x04` | KEY_EVENT | HID usage UInt16, modifiers UInt8, action UInt8 | 5 |
-| `0x7F` | PROBE | sequence UInt32, sender clock UInt64 (ms) | 13 |
+| `0x03` | MOUSE_SCROLL | horizontal Int16 (positive right), vertical Int16 (positive up), in wheel steps | 5 |
+| `0x04` | KEY_EVENT | HID usage UInt16, modifiers UInt8, action UInt8 (0 up, 1 down) | 5 |
+| `0x7F` | PROBE | sender clock UInt64 (ns), 4 reserved bytes | 13 |
+
+`KEY_EVENT` carries a USB HID keyboard usage and the HID modifier byte (bit 0
+left Ctrl, 1 left Shift, 2 left Alt, 3 left Meta). Usage 0 changes only the
+modifiers. The Mac maps Command to Ctrl, Option to Alt, and Control to Meta, so
+Mac shortcuts such as ⌘C act as Ctrl+C on the phone. It sends Meta only together
+with a key, because Android opens its app drawer when Meta is pressed and
+released alone. The language key the user picks is sent as Shift+Space, Samsung
+Keyboard's language switch.
+
+The Mac sums mouse movement and sends at most one `MOUSE_MOVE` every 8 ms. A
+high-rate mouse would otherwise send up to a thousand packets a second, which a
+mobile network delivers in bursts and the pointer then stutters.
 
 The phone answers a `PROBE` by sending the same 13 bytes back. The Mac measures
 the round trip through the hub to report input latency.
+
+The phone turns packets into reports of a virtual USB keyboard and mouse that the
+Shizuku shell process creates through `/dev/uhid`. Android treats it as real
+hardware: it draws the pointer, and the phone's keyboard app composes Korean.
+
+### UDP movement
+
+When a route starts, the hub sends `CONTROL_MODE` with `active: true` to both
+sides, carrying `udp: { "token": "<16 random bytes, base64>", "port": 18420 }`.
+The token lives as long as the route. Datagrams go to the hub's port over UDP.
+
+| Kind | Datagram after the token | Sender |
+| --- | --- | --- |
+| `0x10` HELLO | kind, role UInt8 (1 controller, 2 target) | both, every 1 to 5 s; the hub echoes it as the ack and learns the sender's address |
+| `0x11` MOUSE_TOTAL | kind, sequence UInt32, total x Int32, total y Int32 | controller |
+
+`MOUSE_TOTAL` carries the movement since control began, not a delta. The phone
+applies only a sequence number above the last one it applied, so a lost datagram
+is made up by the next one and a late one is dropped. The hub relays only
+datagrams with a live token. Until the phone's hello arrives, it relays the
+datagram without the token over the phone's WebSocket. The Mac sends movement
+over UDP only after its own hello was echoed. Keys, buttons and scrolling stay on
+the WebSocket, and the Mac sends the latest `MOUSE_TOTAL` there first so that a
+click lands where the pointer is. The phone ignores whichever copy arrives
+second. The Mac settings can turn UDP off.
 
 ## Clipboard echo prevention
 

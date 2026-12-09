@@ -23,10 +23,39 @@ final class Bridge {
     var paused = false {
         didSet { clipboard.paused = paused }
     }
+    /// The phone this Mac's keyboard and mouse are driving, if any.
+    private(set) var controlling: DeviceInfo? {
+        didSet { onStateChange(state) }
+    }
+    private(set) var accessibilityTrusted = InputCapture.trusted
+    /// Round trips of input probes during the latest control session, in milliseconds.
+    private(set) var roundTrips: [Double] = [] {
+        didSet { onStateChange(state) }
+    }
+    var toggleShortcut = Settings.toggleShortcut {
+        didSet {
+            Settings.toggleShortcut = toggleShortcut
+            capture.toggleShortcut = toggleShortcut
+            hotKey?.register(toggleShortcut)
+        }
+    }
+    /// Experiment: mouse movement over UDP instead of the WebSocket. Takes effect on the next control session.
+    var udpInput = UserDefaults.standard.object(forKey: "udpInput") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(udpInput, forKey: "udpInput") }
+    }
+    var languageKey = Settings.languageKey {
+        didSet {
+            Settings.languageKey = languageKey
+            capture.languageKey = languageKey
+        capture.toggleShortcut = toggleShortcut
+        }
+    }
 
     @ObservationIgnored var onStateChange: (HubClient.State) -> Void = { _ in }
     @ObservationIgnored private let hub = HubClient()
     @ObservationIgnored private var clipboard: ClipboardSync!
+    @ObservationIgnored private let capture = InputCapture()
+    @ObservationIgnored private var hotKey: ControlHotKey?
 
     init() {
         clipboard = ClipboardSync(hub: hub) { [weak self] title, body in self?.notify(title, body) }
@@ -35,10 +64,70 @@ final class Bridge {
             guard let self else { return }
             self.state = state
             // Online dots go stale the moment the socket drops; the next HELLO brings a fresh list.
-            if case .connected = state {} else { devices = [] }
+            if case .connected = state {} else {
+                devices = []
+                endControl(tellHub: false)
+            }
             onStateChange(state)
         }
         hub.onFrame = { [weak self] in self?.handle($0) }
+        hub.onBinary = { [weak self] in self?.probeReturned($0) }
+        capture.languageKey = languageKey
+        capture.onPacket = { [hub] in hub.sendBinary($0) }
+        capture.onEnd = { [weak self] in self?.endControl() }
+        hotKey = ControlHotKey { [weak self] in self?.toggleControl() }
+        hotKey?.register(toggleShortcut)
+    }
+
+    /// The phone that "start control" drives: the first Android device online.
+    var controlTarget: DeviceInfo? { otherDevices.first { $0.online && $0.platform == "android" } }
+
+    func toggleControl() {
+        if controlling != nil { endControl() } else { startControl() }
+    }
+
+    func startControl() {
+        guard controlling == nil, let target = controlTarget else { return }
+        guard InputCapture.trusted else {
+            InputCapture.requestTrust()
+            return
+        }
+        guard capture.start() else { return }
+        roundTrips = []
+        controlling = target
+        hub.send(encodeControl(active: true, target: target.id))
+        sendProbe()
+    }
+
+    /// `tellHub` is false when the hub already ended it or the connection is gone.
+    func endControl(tellHub: Bool = true) {
+        capture.stop()
+        capture.udpMoves?.close()
+        capture.udpMoves = nil
+        guard let target = controlling else { return }
+        controlling = nil
+        if tellHub { hub.send(encodeControl(active: false, target: target.id)) }
+    }
+
+    /// Measures input latency: the phone echoes the probe, which carries the send time.
+    private func sendProbe() {
+        var packet = Data([0x7F])
+        withUnsafeBytes(of: DispatchTime.now().uptimeNanoseconds.bigEndian) { packet.append(contentsOf: $0) }
+        packet.append(contentsOf: [0, 0, 0, 0])
+        hub.sendBinary(packet)
+    }
+
+    private func probeReturned(_ packet: Data) {
+        guard packet.count == 13, packet.first == 0x7F else { return }
+        let sent = packet.dropFirst().prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        let ms = Double(DispatchTime.now().uptimeNanoseconds &- sent) / 1_000_000
+        roundTrips.append(ms)
+        if controlling != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard self?.controlling != nil else { return }
+                self?.sendProbe()
+            }
+        }
     }
 
     func start() {
@@ -100,6 +189,7 @@ final class Bridge {
 
     func refreshPermissions() {
         loginItemStatus = SMAppService.mainApp.status
+        accessibilityTrusted = InputCapture.trusted
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let status = settings.authorizationStatus
             NSLog("LiteBridge: notification authorization %d", status.rawValue)
@@ -129,6 +219,15 @@ final class Bridge {
             clipboard.apply(otp, senderLabel: label(of: otp.from))
         case .fileOffer(let offer):
             clipboard.apply(offer, senderLabel: label(of: offer.from))
+        case .controlMode(true, let target, _, _, let offer?):
+            guard controlling?.id == target, udpInput, let host = link?.address.base.host else { return }
+            capture.udpMoves?.close()
+            capture.udpMoves = UdpMoves(host: host, port: offer.port, tokenBase64: offer.token)
+        case .controlMode(let active, _, _, let reason, _):
+            if !active, controlling != nil {
+                NSLog("LiteBridge: hub ended control (%@)", reason ?? "")
+                endControl(tellHub: false)
+            }
         }
     }
 

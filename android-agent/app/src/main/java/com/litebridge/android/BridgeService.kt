@@ -78,10 +78,11 @@ class BridgeService : Service() {
         val account = prefs.account ?: return publish(Status("허브 연결이 필요합니다", Status.Tone.PROBLEM))
         val client = HubTls.client(account).also { client = it }
         files = HubFiles(account, client)
-        link = HubLink(account, client, ::onState, ::onFrame).also { it.start() }
+        link = HubLink(account, client, ::onState, ::onFrame, ::onInput).also { it.start() }
     }
 
     private fun closeLink() {
+        endControl()
         link?.stop()
         link = null
         files = null
@@ -99,7 +100,12 @@ class BridgeService : Service() {
             is HubLink.State.Waiting -> Status("재연결 대기: ${state.reason}", Status.Tone.PROBLEM)
             is HubLink.State.Stopped -> Status(state.reason, Status.Tone.PROBLEM, stopped = true)
         },
-    ).also { if (state !is HubLink.State.Connected) publishDevices(emptyList()) }
+    ).also {
+        if (state !is HubLink.State.Connected) {
+            publishDevices(emptyList())
+            endControl()
+        }
+    }
 
     private fun onFrame(frame: JSONObject) {
         val features = prefs.features
@@ -115,12 +121,55 @@ class BridgeService : Service() {
                 notifyReceived("${labelOf(frame)}에서 텍스트 복사됨", text.lineSequence().first().take(80))
             }
             "CLIP_FILE_OFFER" -> if (features.files) FileOffer.parse(frame)?.let(::receiveFile)
+            "CONTROL_MODE" -> if (frame.optBoolean("active")) startControl(labelOf(frame), frame.optJSONObject("udp")) else endControl()
         }
     }
 
     private fun labelOf(frame: JSONObject): String {
         val id = frame.optString("from")
         return devices.firstOrNull { it.id == id }?.label ?: id.ifEmpty { "다른 기기" }
+    }
+
+    /** Another device's keyboard and mouse drive this phone through the Shizuku watcher's virtual device. */
+    private fun onInput(packet: ByteArray) {
+        if (packet.firstOrNull()?.toInt() == UhidInput.PROBE) return link?.sendBinary(packet) ?: Unit
+        if (shizukuClipboard?.input(packet) == false) mainExecutor.execute { controlUnavailable() }
+    }
+
+    private var controller: String? = null
+    private var udpMoves: UdpMoves? = null
+
+    private fun startControl(label: String, udp: JSONObject?) {
+        controller = label
+        udpMoves?.close()
+        udpMoves = udp?.let { offer ->
+            val account = prefs.account ?: return@let null
+            runCatching { UdpMoves(account.base, offer.getInt("port"), offer.getString("token"), ::onInput) }.getOrNull()
+        }
+        val notification = Notification.Builder(this, CHANNEL_STATUS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("${label}에서 조작 중")
+            .setContentText("Mac의 키보드와 마우스로 이 휴대폰을 조작하고 있습니다")
+            .setOngoing(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(CONTROL_ID, notification)
+    }
+
+    private fun endControl() {
+        if (controller == null) return
+        controller = null
+        udpMoves?.close()
+        udpMoves = null
+        shizukuClipboard?.endInput()
+        getSystemService(NotificationManager::class.java).cancel(CONTROL_ID)
+    }
+
+    private var warnedNoShizuku = false
+
+    private fun controlUnavailable() {
+        if (warnedNoShizuku) return
+        warnedNoShizuku = true
+        notifyReceived("키보드·마우스 조작을 받을 수 없습니다", "Shizuku를 켜야 다른 기기에서 이 휴대폰을 조작할 수 있습니다.")
     }
 
     /** The user copied text in another app. Clips this app wrote never reach here. */
@@ -285,6 +334,7 @@ class BridgeService : Service() {
         private const val CHANNEL_SETUP = "setup"
         private const val RECEIVED_ID = 2
         private const val SHIZUKU_ID = 3
+        private const val CONTROL_ID = 4
         private const val EXTRA_FILE = "file"
         private const val EXTRA_MIME = "mime"
         private var nextFileNotification = 100

@@ -55,7 +55,18 @@ class ClipWatcherService : IClipWatcher.Stub() {
         addListener.invoke(clipboard, *arguments(addListener, listener))
     }
 
-    override fun destroy() = exitProcess(0)
+    override fun destroy() {
+        input.close()
+        exitProcess(0)
+    }
+
+    private val input = UhidInput()
+
+    override fun input(packet: ByteArray) {
+        runCatching { input.handle(packet) }.onFailure { callback?.onError("입력 장치를 만들지 못했습니다: $it") }
+    }
+
+    override fun endInput() = input.close()
 
     /** The listener only gets unredacted text after it rebinds, hence disallow before allow. */
     override fun grantNotificationAccess(packageName: String, listener: String): String = listOf(

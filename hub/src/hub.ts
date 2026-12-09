@@ -1,4 +1,5 @@
 import type { Server, ServerWebSocket } from "bun";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ConfigError, ConfigStore, hashToken, type Device, type HubConfig } from "./config";
@@ -58,13 +59,30 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
   /** Input routes: controller device id -> the one device it is controlling. */
   const routes = new Map<string, string>();
 
-  const controlFrame = (from: string, target: string, active: boolean, reason?: string) =>
-    JSON.stringify({ type: "CONTROL_MODE", active, target, from, ...(reason ? { reason } : {}) });
+  /**
+   * Mouse movement may also travel as UDP datagrams on the hub's port, so a late packet on a mobile
+   * network does not hold up the ones behind it. Each route gets a random token; the hub relays only
+   * datagrams that carry a live token and learns each side's address from its hello.
+   */
+  type UdpRoute = { controller: string; target: string; addresses: Map<number, { address: string; port: number }> };
+  const udpRoutes = new Map<string, UdpRoute>();
+  const udpTokenOf = new Map<string, string>(); // controller id -> token (hex)
+  let udp: Bun.udp.Socket<"buffer"> | undefined;
+
+  const controlFrame = (from: string, target: string, active: boolean, reason?: string, token?: string) =>
+    JSON.stringify({
+      type: "CONTROL_MODE", active, target, from,
+      ...(reason ? { reason } : {}),
+      ...(token && udp ? { udp: { token: Buffer.from(token, "hex").toString("base64"), port: udp.port } } : {}),
+    });
 
   const endRoute = (controller: string, reason: string) => {
     const target = routes.get(controller);
     if (target === undefined) return;
     routes.delete(controller);
+    const token = udpTokenOf.get(controller);
+    if (token) udpRoutes.delete(token);
+    udpTokenOf.delete(controller);
     sendTo(target, controlFrame(controller, target, false, reason));
     sendTo(controller, controlFrame(target, target, false, reason));
   };
@@ -85,7 +103,29 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
       if (controlled === target && controller !== from.id) endRoute(controller, "taken_over");
     }
     routes.set(from.id, target);
-    sendTo(target, controlFrame(from.id, target, true));
+    const token = randomBytes(UDP_TOKEN_BYTES).toString("hex");
+    udpTokenOf.set(from.id, token);
+    udpRoutes.set(token, { controller: from.id, target, addresses: new Map() });
+    sendTo(target, controlFrame(from.id, target, true, undefined, token));
+    sendTo(from.id, controlFrame(target, target, true, undefined, token));
+  };
+
+  /** Datagram: token (16 bytes), kind, body. Hello (role byte: 1 controller, 2 target) is echoed as the ack. */
+  const handleDatagram = (data: Buffer, port: number, address: string) => {
+    if (data.length < UDP_TOKEN_BYTES + 1) return;
+    const route = udpRoutes.get(data.subarray(0, UDP_TOKEN_BYTES).toString("hex"));
+    if (!route) return;
+    const kind = data[UDP_TOKEN_BYTES];
+    if (kind === UDP_HELLO && data.length === UDP_TOKEN_BYTES + 2) {
+      route.addresses.set(data[UDP_TOKEN_BYTES + 1]!, { address, port });
+      udp?.send(data, port, address);
+      return;
+    }
+    if (kind !== UDP_MOVE) return;
+    const target = route.addresses.get(UDP_ROLE_TARGET);
+    // Until the phone's hello arrives, its movement goes over its WebSocket instead.
+    if (target) udp?.send(data, target.port, target.address);
+    else sendTo(route.target, data.subarray(UDP_TOKEN_BYTES));
   };
 
   /** Binary input goes to the controlled device; anything that device sends back goes to its controller. */
@@ -170,6 +210,17 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
   }, 1000);
   const files = new FileStore(join(dirname(store.path), "files"));
 
+  Bun.udpSocket<"buffer">({
+    hostname,
+    port,
+    socket: { data: (_socket, data, port, address) => handleDatagram(data, port, address) },
+  }).then(
+    (socket) => {
+      udp = socket;
+    },
+    (error) => log(`udp input relay unavailable: ${(error as Error).message}`),
+  );
+
   const server: Server<Session> = Bun.serve<Session, never>({
     hostname,
     port,
@@ -240,11 +291,17 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
     port: server.port,
     stop() {
       clearInterval(configPoller);
+      udp?.close();
       files.close();
       server.stop(true);
     },
   };
 }
+
+const UDP_TOKEN_BYTES = 16;
+const UDP_HELLO = 0x10;
+const UDP_MOVE = 0x11;
+const UDP_ROLE_TARGET = 2;
 
 function indexByHash(config: HubConfig) {
   return new Map(config.devices.map((d) => [d.tokenSha256, d] as const));

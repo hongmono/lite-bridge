@@ -80,6 +80,9 @@ public enum InboundFrame: Equatable, Sendable {
     case clipText(ClipText)
     case otp(OtpDetected)
     case fileOffer(FileOffer)
+    /// Control of `target` by the device `from` began or ended; `reason` says why it ended.
+    /// When it begins, `udp` names the hub's datagram relay for mouse movement.
+    case controlMode(active: Bool, target: String, from: String, reason: String?, udp: UdpOffer?)
 
     /// Returns nil for frames this client does not handle yet or that fail validation.
     public static func parse(_ data: Data) -> InboundFrame? {
@@ -103,6 +106,11 @@ public enum InboundFrame: Equatable, Sendable {
                   offer.id.wholeMatch(of: /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/) != nil,
                   offer.size >= 0, offer.size <= maxFileBytes else { return nil }
             return .fileOffer(offer)
+        case "CONTROL_MODE":
+            struct Control: Decodable { let active: Bool; let target: String; let from: String; let reason: String?; let udp: UdpOffer? }
+            return (try? decoder.decode(Control.self, from: data)).map {
+                .controlMode(active: $0.active, target: $0.target, from: $0.from, reason: $0.reason, udp: $0.udp)
+            }
         case "OTP_DETECTED":
             guard let otp = try? decoder.decode(OtpDetected.self, from: data), otp.code.wholeMatch(of: /\d{4,8}/) != nil else { return nil }
             return .otp(otp)
@@ -110,6 +118,12 @@ public enum InboundFrame: Equatable, Sendable {
             return nil
         }
     }
+}
+
+/// The hub's UDP relay for one control session: its port and the session's random token (base64).
+public struct UdpOffer: Codable, Equatable, Sendable {
+    public let token: String
+    public let port: Int
 }
 
 public let maxTextBytes = 256 * 1024
@@ -136,6 +150,12 @@ public func encodeRename(label: String) -> String {
 
 public func encodeRemove(deviceID: String) -> String {
     String(decoding: try! JSONEncoder().encode(["type": "DEVICE_REMOVE", "id": deviceID]), as: UTF8.self)
+}
+
+/// Asks the hub to start or stop sending this device's input to `target`.
+public func encodeControl(active: Bool, target: String) -> String {
+    struct Wire: Encodable { let type = "CONTROL_MODE"; let active: Bool; let target: String }
+    return String(decoding: try! JSONEncoder().encode(Wire(active: active, target: target)), as: UTF8.self)
 }
 
 /// Streams the file through SHA-256 so large files never sit in memory.

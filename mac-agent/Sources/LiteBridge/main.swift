@@ -4,10 +4,11 @@ import SwiftUI
 import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let pauseItem = NSMenuItem(title: "클립보드 공유 일시정지", action: #selector(togglePause), keyEquivalent: "")
+    private let controlItem = NSMenuItem(title: "", action: #selector(toggleControl), keyEquivalent: "")
     private let bridge = Bridge()
     private var settingsWindow: NSWindow?
 
@@ -17,6 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         bridge.onStateChange = { [weak self] in self?.render($0) }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [bridge] _ in
             MainActor.assumeIsolated { bridge.reconnect() }
+        }
+        // Input must come back to the Mac before it sleeps or locks, or the user could not type the password.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [bridge] _ in
+            MainActor.assumeIsolated { bridge.endControl() }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [bridge] _ in
+            MainActor.assumeIsolated { bridge.endControl() }
         }
         render(bridge.state)
         bridge.start()
@@ -42,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(.separator())
+        controlItem.target = self
+        menu.addItem(controlItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
         let settings = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: ",")
@@ -52,17 +62,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(reconnect)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "LiteBridge 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         statusItem.menu = menu
     }
 
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if let device = bridge.controlling {
+            controlItem.title = "\(device.label) 조작 끝내기  \(bridge.toggleShortcut.display)"
+            controlItem.isEnabled = true
+        } else if let device = bridge.controlTarget {
+            controlItem.title = "\(device.label) 조작하기  \(bridge.toggleShortcut.display)"
+            controlItem.isEnabled = true
+        } else {
+            controlItem.title = "조작할 휴대폰이 연결되어 있지 않음"
+            controlItem.isEnabled = false
+        }
+    }
+
+    @objc private func toggleControl() {
+        bridge.toggleControl()
+    }
+
     private func render(_ state: HubClient.State) {
-        let (symbol, text): (String, String) = switch state {
+        let (symbol, status): (String, String) = switch state {
         case .notConfigured: ("link.badge.plus", "허브 연결이 필요합니다")
         case .connecting: ("link", "허브에 연결 중…")
         case .connected(let peers) where peers.isEmpty: ("link", "허브 연결됨 · 다른 기기 대기 중")
         case .connected(let peers): ("link.circle.fill", "연결됨: " + peers.map(\.label).joined(separator: ", "))
         case .waiting(let reason): ("exclamationmark.triangle", "재연결 대기: \(reason)")
         case .stopped(let stop): ("xmark.octagon", stop.message)
+        }
+        if let device = bridge.controlling {
+            statusItem.button?.image = NSImage(systemSymbolName: "keyboard.fill", accessibilityDescription: "LiteBridge")
+            statusLine.title = "\(device.label) 조작 중 · \(bridge.toggleShortcut.display) 또는 좌우 버튼 함께 눌러 돌아오기"
+            return
+        }
+        var text = status
+        let trips = bridge.roundTrips.sorted()
+        if !trips.isEmpty {
+            let median = trips[trips.count / 2], worst = trips[trips.count * 95 / 100]
+            text += String(format: "\n최근 조작 왕복 %.0fms (느릴 때 %.0fms, %d회 측정)", median, worst, trips.count)
         }
         statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "LiteBridge")
         statusLine.title = text
@@ -82,8 +121,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             window.center()
             settingsWindow = window
         }
+        // A menu-bar app asking to activate is only a request since macOS 14, and the menu that was just
+        // open often wins, leaving the window behind other apps. Ordering it front regardless always shows it.
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
+        settingsWindow?.orderFrontRegardless()
+        DispatchQueue.main.async { [weak self] in
+            NSApp.activate()
+            self?.settingsWindow?.makeKeyAndOrderFront(nil)
+            // Nothing starts focused, so the name field does not open in editing mode.
+            self?.settingsWindow?.makeFirstResponder(nil)
+        }
         if let path = ProcessInfo.processInfo.environment["LITEBRIDGE_SNAPSHOT"] { snapshotSettings(to: path) }
     }
 

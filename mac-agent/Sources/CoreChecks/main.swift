@@ -71,5 +71,29 @@ for (text, expected) in [
 check(HubAddress("100.64.0.1")?.webSocket.absoluteString == "wss://100.64.0.1:18420/v1/ws", "websocket URL")
 check(HubAddress("") == nil && HubAddress("ftp://x") == nil, "bad addresses rejected")
 
+// Input packets: big-endian, fixed length, as docs/protocol.md lays them out.
+check(InputPacket.mouseMove(dx: -2, dy: 300) == Data([0x01, 0xFF, 0xFE, 0x01, 0x2C]), "mouse move encoding")
+check(InputPacket.mouseMove(dx: 40000, dy: 0) == Data([0x01, 0x7F, 0xFF, 0, 0]), "mouse move clamps to Int16")
+check(InputPacket.mouseButton(2, down: true) == Data([0x02, 2, 1]), "button encoding")
+check(InputPacket.scroll(horizontal: 1, vertical: -1) == Data([0x03, 0, 1, 0xFF, 0xFF]), "scroll encoding")
+check(InputPacket.key(usage: 0x04, modifiers: 0x01, down: false) == Data([0x04, 0, 0x04, 0x01, 0]), "key encoding")
+check(KeyMap.usage(forKeyCode: 0x00) == 0x04 && KeyMap.usage(forKeyCode: 0x24) == 0x28, "A and Return map to HID")
+check(KeyMap.modifiers(command: true, shift: false, option: true, control: true) == 0x0D, "Cmd→Ctrl, Opt→Alt, Ctrl→Meta")
+check(KeyMap.name(forKeyCode: 0x4F) == "F18" && KeyMap.name(forKeyCode: 0x36) == "오른쪽 Command", "language key names")
+check(KeyMap.deviceMask(forKeyCode: 0x36) == 0x10 && KeyMap.deviceMask(forKeyCode: 0x4F) == nil, "right Command has its own flag bit")
+check(Shortcut.standard.display == "⌃⌥⌘L", "default shortcut shows as ⌃⌥⌘L")
+check(!Shortcut(keyCode: 0x00, key: "A", shift: true).isUsable && Shortcut(keyCode: 0x50, key: "F19").isUsable, "plain keys are not shortcuts, function keys are")
+
+let ended = #"{"type":"CONTROL_MODE","active":false,"target":"fold8","from":"fold8","reason":"target_disconnected"}"#
+check(InboundFrame.parse(Data(ended.utf8)) == .controlMode(active: false, target: "fold8", from: "fold8", reason: "target_disconnected", udp: nil), "CONTROL_MODE parses")
+let begun = #"{"type":"CONTROL_MODE","active":true,"target":"fold8","from":"fold8","udp":{"token":"AAAA","port":18420}}"#
+if case .controlMode(true, _, _, _, let udp?) = InboundFrame.parse(Data(begun.utf8)) {
+    check(udp.port == 18420 && udp.token == "AAAA", "CONTROL_MODE carries the UDP offer")
+} else {
+    check(false, "CONTROL_MODE with udp parses")
+}
+check(InputPacket.mouseTotal(seq: 1, x: -1, y: 2) == Data([0x11, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 2]), "mouse total encoding")
+check(encodeControl(active: true, target: "fold8").contains(#""type":"CONTROL_MODE""#), "CONTROL_MODE encodes")
+
 print(failures == 0 ? "all core checks passed" : "\(failures) check(s) failed")
 exit(failures == 0 ? 0 : 1)

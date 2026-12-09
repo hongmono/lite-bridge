@@ -38,6 +38,17 @@ enum Settings {
 
     static var lastAddress: String? { UserDefaults.standard.string(forKey: addressKey) }
 
+    /// The Mac key that switches the phone keyboard between Korean and English while controlling it.
+    static var languageKey: UInt16 {
+        get { (UserDefaults.standard.object(forKey: "languageKey") as? Int).map { UInt16(clamping: $0) } ?? KeyMap.capsLock }
+        set { UserDefaults.standard.set(Int(newValue), forKey: "languageKey") }
+    }
+
+    static var toggleShortcut: Shortcut {
+        get { UserDefaults.standard.data(forKey: "toggleShortcut").flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) } ?? .standard }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "toggleShortcut") }
+    }
+
     static var features: Features {
         get { UserDefaults.standard.data(forKey: featuresKey).flatMap { try? JSONDecoder().decode(Features.self, from: $0) } ?? Features() }
         set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: featuresKey) }

@@ -15,6 +15,61 @@ final class SettingsForm {
     var name = ""
     var confirmForget = false
     var removing: DeviceInfo?
+    /// Which key setting is waiting for a key press, if any.
+    var recording: KeySetting?
+    @ObservationIgnored private var keyMonitor: Any?
+
+    enum KeySetting { case languageKey, shortcut }
+
+    /// Takes the next key pressed in the settings window, modifier keys included. Esc cancels.
+    func recordLanguageKey(_ done: @escaping (UInt16) -> Void) {
+        record(.languageKey, [.keyDown, .flagsChanged]) { event in
+            if event.type == .flagsChanged {
+                // Only a press: its own bit is set in the flags (Caps Lock reports presses only).
+                let mask = KeyMap.deviceMask(forKeyCode: event.keyCode)
+                guard event.keyCode == KeyMap.capsLock || mask.map({ UInt64(event.modifierFlags.rawValue) & $0 != 0 }) == true else { return false }
+            }
+            done(event.keyCode)
+            return true
+        }
+    }
+
+    /// Takes the next key combination that can serve as a shortcut; plain typing keys are ignored.
+    func recordShortcut(_ done: @escaping (Shortcut) -> Void) {
+        record(.shortcut, [.keyDown]) { event in
+            let flags = event.modifierFlags
+            let key = KeyMap.isFunctionKey(event.keyCode) || event.keyCode == 0x31
+                ? KeyMap.name(forKeyCode: event.keyCode)
+                : (event.charactersIgnoringModifiers ?? "").uppercased()
+            let shortcut = Shortcut(
+                keyCode: event.keyCode, key: key.isEmpty ? KeyMap.name(forKeyCode: event.keyCode) : key,
+                command: flags.contains(.command), option: flags.contains(.option),
+                control: flags.contains(.control), shift: flags.contains(.shift)
+            )
+            guard shortcut.isUsable else { return false }
+            done(shortcut)
+            return true
+        }
+    }
+
+    /// `take` returns true once it accepted the event; Esc alone cancels.
+    private func record(_ setting: KeySetting, _ types: NSEvent.EventTypeMask, take: @escaping (NSEvent) -> Bool) {
+        stopRecording()
+        recording = setting
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: types) { [weak self] event in
+            guard let self else { return event }
+            let escape = event.type == .keyDown && event.keyCode == 0x35
+                && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            if escape || take(event) { stopRecording() }
+            return nil
+        }
+    }
+
+    func stopRecording() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        recording = nil
+    }
 }
 
 struct SettingsView: View {
@@ -32,6 +87,7 @@ struct SettingsView: View {
                     Toggle("휴대폰 인증번호 받기", isOn: $bridge.features.otp)
                     Toggle("받았을 때 알림 보기", isOn: $bridge.features.notifications)
                 }
+                ControlSection(bridge: bridge, form: form)
             } else {
                 EnrollSection(bridge: bridge, form: form)
             }
@@ -173,6 +229,53 @@ private struct DevicesSection: View {
     }
 }
 
+private struct ControlSection: View {
+    let bridge: Bridge
+    let form: SettingsForm
+
+    var body: some View {
+        Section {
+            row(.shortcut, value: bridge.toggleShortcut.display, prompt: "조합을 누르세요… (Esc 취소)") {
+                form.recordShortcut { bridge.toggleShortcut = $0 }
+            } label: {
+                Text("조작 전환 단축키")
+                Text("휴대폰 조작을 시작하고 Mac으로 돌아옵니다")
+            }
+            row(.languageKey, value: KeyMap.name(forKeyCode: bridge.languageKey), prompt: "키를 누르세요… (Esc 취소)") {
+                form.recordLanguageKey { bridge.languageKey = $0 }
+            } label: {
+                Text("한영 전환 키")
+                Text("휴대폰을 조작할 때 이 키로 한글과 영문을 바꿉니다")
+            }
+            Toggle(isOn: Binding(get: { bridge.udpInput }, set: { bridge.udpInput = $0 })) {
+                Text("마우스 이동을 UDP로 보내기 (실험)")
+                Text("모바일 망에서 늦은 패킷이 뒤 패킷을 붙잡지 않게 합니다. 다음 조작부터 적용됩니다")
+            }
+        } header: {
+            Text("휴대폰 조작")
+        } footer: {
+            Text("마우스 왼쪽·오른쪽 버튼을 함께 눌러도 Mac으로 돌아옵니다.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func row(
+        _ setting: SettingsForm.KeySetting, value: String, prompt: String,
+        record: @escaping () -> Void, @ViewBuilder label: () -> some View
+    ) -> some View {
+        LabeledContent {
+            HStack {
+                Text(form.recording == setting ? prompt : value).foregroundStyle(.secondary)
+                Button(form.recording == setting ? "취소" : "변경") {
+                    if form.recording == setting { form.stopRecording() } else { record() }
+                }
+            }
+        } label: {
+            label()
+        }
+    }
+}
+
 private struct PermissionsSection: View {
     let bridge: Bridge
 
@@ -187,6 +290,16 @@ private struct PermissionsSection: View {
                 default:
                     Button("알림 설정 열기") { openNotificationSettings() }
                 }
+            }
+            LabeledContent {
+                if bridge.accessibilityTrusted {
+                    Text("허용됨").foregroundStyle(.secondary)
+                } else {
+                    Button("손쉬운 사용 허용") { InputCapture.requestTrust() }
+                }
+            } label: {
+                Text("손쉬운 사용")
+                Text("Mac 키보드·마우스로 휴대폰을 조작할 때 필요합니다")
             }
             Toggle("로그인할 때 자동 실행", isOn: Binding(
                 get: { bridge.loginItemStatus == .enabled || bridge.loginItemStatus == .requiresApproval },

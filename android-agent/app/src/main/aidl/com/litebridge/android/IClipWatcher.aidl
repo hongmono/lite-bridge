@@ -14,4 +14,10 @@ interface IClipWatcher {
      * Android 15+ hides. Returns an empty string on success, otherwise what failed.
      */
     String grantNotificationAccess(String packageName, String listener) = 2;
+
+    /** One binary input packet from the controlling device (docs/protocol.md). */
+    oneway void input(in byte[] packet) = 3;
+
+    /** Releases every key and button and removes the virtual input device. */
+    oneway void endInput() = 4;
 }

@@ -31,6 +31,8 @@ final class HubClient {
 
     var onState: (State) -> Void = { _ in }
     var onFrame: (InboundFrame) -> Void = { _ in }
+    /// Binary input packets coming back from a device this Mac controls (probe echoes).
+    var onBinary: (Data) -> Void = { _ in }
     private(set) var state: State = .notConfigured { didSet { onState(state) } }
 
     /// Also carries file uploads and downloads, so they get the same certificate pin.
@@ -98,6 +100,12 @@ final class HubClient {
         task.send(.string(text)) { _ in Task { @MainActor in sent() } }
     }
 
+    /// Input packets for the device this Mac controls; dropped while disconnected.
+    func sendBinary(_ data: Data) {
+        guard case .connected = state, let task else { return }
+        task.send(.data(data)) { _ in }
+    }
+
     private func connect() {
         guard let link else { return }
         teardown()
@@ -123,6 +131,9 @@ final class HubClient {
                 switch result {
                 case .success(.string(let text)):
                     self.handle(Data(text.utf8))
+                    self.receive(task, generation: current)
+                case .success(.data(let data)):
+                    self.onBinary(data)
                     self.receive(task, generation: current)
                 case .success:
                     self.receive(task, generation: current)

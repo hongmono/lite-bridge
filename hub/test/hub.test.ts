@@ -180,7 +180,8 @@ test("a frame without `to` reaches every other device", async () => {
 test("input flows only between a controller and its target, both ways", async () => {
   const { mac, mac2, phone } = await threeDevices();
   mac.ws.send(JSON.stringify({ type: "CONTROL_MODE", active: true, target: "phone" }));
-  expect(await nextOfType(phone, "CONTROL_MODE")).toEqual({ type: "CONTROL_MODE", active: true, target: "phone", from: "mac" });
+  expect(await nextOfType(phone, "CONTROL_MODE")).toMatchObject({ type: "CONTROL_MODE", active: true, target: "phone", from: "mac" });
+  expect(await nextOfType(mac, "CONTROL_MODE")).toMatchObject({ active: true, target: "phone" });
 
   mac.ws.send(new Uint8Array([0x01, 0x00, 0x05, 0xff, 0xfb]));
   expect(new Uint8Array((await phone.next()) as ArrayBuffer)).toEqual(new Uint8Array([0x01, 0x00, 0x05, 0xff, 0xfb]));
@@ -189,10 +190,42 @@ test("input flows only between a controller and its target, both ways", async ()
   expect(await isTimeout(mac2.next())).toBe(true);
 });
 
+test("mouse movement relays over UDP with the route's token, and over the WebSocket until the phone says hello", async () => {
+  const { mac, phone } = await threeDevices();
+  mac.ws.send(JSON.stringify({ type: "CONTROL_MODE", active: true, target: "phone" }));
+  const { udp } = (await nextOfType(phone, "CONTROL_MODE")) as { udp: { token: string; port: number } };
+  expect((await nextOfType(mac, "CONTROL_MODE")).udp).toEqual(udp);
+  const token = Buffer.from(udp.token, "base64");
+  const received: Buffer[] = [];
+  const macUdp = await Bun.udpSocket({ socket: { data: () => {} } });
+  const phoneUdp = await Bun.udpSocket({ socket: { data: (_s, data) => void received.push(data) } });
+  const move = Buffer.concat([token, Buffer.from([0x11, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 7])]);
+
+  macUdp.send(move, udp.port, "127.0.0.1");
+  expect(new Uint8Array((await phone.next()) as ArrayBuffer)).toEqual(new Uint8Array(move.subarray(16)));
+
+  const hello = Buffer.concat([token, Buffer.from([0x10, 2])]);
+  phoneUdp.send(hello, udp.port, "127.0.0.1");
+  await Bun.sleep(100);
+  expect(received[0]).toEqual(hello);
+  macUdp.send(move, udp.port, "127.0.0.1");
+  await Bun.sleep(100);
+  expect(received[1]).toEqual(move);
+
+  const forged = Buffer.from(move);
+  forged[0] ^= 1;
+  macUdp.send(forged, udp.port, "127.0.0.1");
+  await Bun.sleep(100);
+  expect(received.length).toBe(2);
+  macUdp.close();
+  phoneUdp.close();
+});
+
 test("a second controller takes over the target and the first one is told", async () => {
   const { mac, mac2, phone } = await threeDevices();
   mac.ws.send(JSON.stringify({ type: "CONTROL_MODE", active: true, target: "phone" }));
   await nextOfType(phone, "CONTROL_MODE");
+  expect(await nextOfType(mac, "CONTROL_MODE")).toMatchObject({ active: true });
   mac2.ws.send(JSON.stringify({ type: "CONTROL_MODE", active: true, target: "phone" }));
   expect(await nextOfType(mac, "CONTROL_MODE")).toMatchObject({ active: false, target: "phone", reason: "taken_over" });
   mac.ws.send(new Uint8Array([0x01, 0, 1, 0, 1]));

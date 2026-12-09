@@ -2,9 +2,10 @@ services:
   hub:
     build: .
     restart: unless-stopped
-    # Publish only on a private address such as the host's Tailscale IP.
+    # Publish only on a private address such as the host's Tailscale IP. UDP carries mouse movement while controlling a phone.
     ports:
       - "${LITEBRIDGE_BIND:-127.0.0.1}:18420:18420"
+      - "${LITEBRIDGE_BIND:-127.0.0.1}:18420:18420/udp"
     volumes:
       - hub-data:/data
 

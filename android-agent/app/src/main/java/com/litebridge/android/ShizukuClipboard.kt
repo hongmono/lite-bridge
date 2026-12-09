@@ -92,6 +92,13 @@ class ShizukuClipboard(
     fun grantNotificationAccess(listener: String): String? =
         watcher?.let { runCatching { it.grantNotificationAccess(context.packageName, listener) }.getOrElse { e -> e.message ?: "실패" } }
 
+    /** False when Shizuku is not watching, so there is nothing to type into the phone with. */
+    fun input(packet: ByteArray): Boolean = watcher?.let { runCatching { it.input(packet) }.isSuccess } ?: false
+
+    fun endInput() {
+        watcher?.let { runCatching { it.endInput() } }
+    }
+
     /** Binds once Shizuku runs and the user granted it; safe to call again at any time. */
     fun refresh() {
         val state = currentState()

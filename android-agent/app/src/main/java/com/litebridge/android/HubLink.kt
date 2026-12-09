@@ -8,6 +8,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 
 /**
@@ -22,6 +24,8 @@ class HubLink(
     private val client: OkHttpClient,
     private val onState: (State) -> Unit,
     private val onFrame: (JSONObject) -> Unit,
+    /** Binary input packets. Called on OkHttp's reader thread, not the main thread, to keep input latency low. */
+    private val onBinary: (ByteArray) -> Unit = {},
 ) {
     sealed interface State {
         data object Connecting : State
@@ -61,6 +65,11 @@ class HubLink(
         while (outbox.size > 16) outbox.removeFirst()
     }
 
+    /** Binary frames are input and probe replies; they are never queued, a late one is worse than none. */
+    fun sendBinary(packet: ByteArray) {
+        if (connected) socket?.send(packet.toByteString())
+    }
+
     private fun connect() {
         if (stopped) return
         main.removeCallbacks(retry)
@@ -80,6 +89,10 @@ class HubLink(
                 }
                 onFrame(frame)
             }.let {}
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (socket === self) onBinary(bytes.toByteArray())
+            }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = main.post {
                 if (socket !== self) return@post

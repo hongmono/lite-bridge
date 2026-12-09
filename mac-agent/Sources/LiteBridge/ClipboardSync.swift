@@ -2,7 +2,9 @@ import AppKit
 import LiteBridgeCore
 import UniformTypeIdentifiers
 
-/// Mirrors the Mac clipboard (text, files, images) to the hub and applies text, file and OTP frames from peers.
+/// Mirrors the Mac clipboard (text and images) to the hub and applies text, image, file and OTP frames from peers.
+/// Files other than images do not travel by clipboard: the phone sends them with its share menu, and they land in
+/// Downloads here.
 /// `features` switches each kind off in both directions.
 @MainActor
 final class ClipboardSync {
@@ -57,12 +59,14 @@ final class ClipboardSync {
 
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
         if features.files, let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL], !urls.isEmpty {
+            // Of copied files only a single image goes, as an image.
+            guard urls.count == 1, let url = urls.first, UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { return }
             // Screenshot tools copy a file inside their own sandbox container, which macOS keeps other apps
             // from reading; the image data they put next to it is still readable.
             let png = currentImagePNG()
             sendFile {
                 do {
-                    return try FileTransfer.prepare(fileURLs: urls)
+                    return try FileTransfer.describe(url)
                 } catch {
                     guard let png else { throw error }
                     return try FileTransfer.prepare(png: png)
@@ -122,9 +126,13 @@ final class ClipboardSync {
         Task {
             do {
                 let url = try await FileTransfer.download(offer, request: request, session: session)
-                write(fileAt: url, mimeType: offer.mimeType, hash: offer.sha256)
-                let kind = offer.mimeType.hasPrefix("image/") ? "이미지" : "파일"
-                notify("\(senderLabel)에서 \(kind) 복사됨", offer.safeFilename)
+                if UTType(mimeType: offer.mimeType)?.conforms(to: .image) == true {
+                    write(fileAt: url, mimeType: offer.mimeType, hash: offer.sha256)
+                    notify("\(senderLabel)에서 이미지 복사됨", offer.safeFilename)
+                } else {
+                    let saved = try FileTransfer.saveToDownloads(url)
+                    notify("\(senderLabel)에서 파일 받음", "\(saved.lastPathComponent) · 다운로드/LiteBridge")
+                }
                 Task.detached { FileTransfer.prune() }
             } catch {
                 notify("파일을 받지 못했습니다", "\(offer.safeFilename): \(error.localizedDescription)")

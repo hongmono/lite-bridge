@@ -25,7 +25,7 @@ enum TransferError: LocalizedError {
     }
 }
 
-/// Disk side of file sync: the cache folder, zipping, hashing and HTTP transfers. Nothing here touches the pasteboard.
+/// Disk side of file sync: the cache folder, hashing, HTTP transfers and saving received files. Nothing here touches the pasteboard.
 enum FileTransfer {
     static let cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LiteBridge", isDirectory: true)
 
@@ -35,31 +35,20 @@ enum FileTransfer {
         return slot
     }
 
-    /// One plain file goes as is; several files or a folder go as one zip.
-    static func prepare(fileURLs: [URL]) throws -> PreparedFile {
-        let single = fileURLs.count == 1 && !((try? fileURLs[0].resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false)
-        if single { return try describe(fileURLs[0]) }
-        let slot = try newSlot()
-
-        let bundleName = fileURLs.count == 1 ? fileURLs[0].lastPathComponent : "파일 \(fileURLs.count)개"
-        let staging = slot.appendingPathComponent(bundleName, isDirectory: true)
-        let source: URL
-        if fileURLs.count == 1 {
-            source = fileURLs[0]
-        } else {
-            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-            for url in fileURLs { try FileManager.default.copyItem(at: url, to: staging.appendingPathComponent(url.lastPathComponent)) }
-            source = staging
+    /// Files a peer sent with its share menu, other than images, are kept in ~/Downloads/LiteBridge.
+    /// A name already taken there gets " 2", " 3" and so on.
+    static func saveToDownloads(_ url: URL) throws -> URL {
+        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent("LiteBridge", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
+        var target = folder.appendingPathComponent(url.lastPathComponent)
+        var n = 2
+        while FileManager.default.fileExists(atPath: target.path) {
+            target = folder.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            n += 1
         }
-        let zip = slot.appendingPathComponent("\(bundleName).zip")
-        var coordinationError: NSError?
-        var copyError: Error?
-        NSFileCoordinator().coordinate(readingItemAt: source, options: .forUploading, error: &coordinationError) { zipped in
-            do { try FileManager.default.copyItem(at: zipped, to: zip) } catch { copyError = error }
-        }
-        if let error = coordinationError ?? copyError { throw error }
-        if fileURLs.count > 1 { try? FileManager.default.removeItem(at: staging) }
-        return try describe(zip)
+        try FileManager.default.moveItem(at: url, to: target)
+        return target
     }
 
     static func prepare(png: Data) throws -> PreparedFile {

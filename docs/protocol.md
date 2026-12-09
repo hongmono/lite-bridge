@@ -174,6 +174,7 @@ from a target goes back to its controller. Without a route the hub drops it.
 | `0x02` | MOUSE_BUTTON | button UInt8 (1 left, 2 right, 3 middle), action UInt8 (0 up, 1 down) | 3 |
 | `0x03` | MOUSE_SCROLL | horizontal Int16 (positive right), vertical Int16 (positive up), in wheel steps | 5 |
 | `0x04` | KEY_EVENT | HID usage UInt16, modifiers UInt8, action UInt8 (0 up, 1 down) | 5 |
+| `0x7E` | ARRIVALS (phone to controller) | moves UInt32, gaps over 30, 60 and 100 ms UInt16 each, longest gap UInt16 (ms) | 13 |
 | `0x7F` | PROBE | sender clock UInt64 (ns), 4 reserved bytes | 13 |
 
 `KEY_EVENT` carries a USB HID keyboard usage and the HID modifier byte (bit 0
@@ -189,7 +190,13 @@ high-rate mouse would otherwise send up to a thousand packets a second, which a
 mobile network delivers in bursts and the pointer then stutters.
 
 The phone answers a `PROBE` by sending the same 13 bytes back. The Mac measures
-the round trip through the hub to report input latency.
+the round trip through the hub to report input latency. The phone then sends
+`ARRIVALS`: how evenly movement has reached it since control began. Gaps over
+500 ms count as the user resting the mouse and are left out. The Mac shows both
+in its menu after control ends.
+
+While controlled, the phone holds a low-latency Wi-Fi lock. Without it, Wi-Fi
+power save lets the router hold packets for the phone for up to about 100 ms.
 
 The phone turns packets into reports of a virtual USB keyboard and mouse that the
 Shizuku shell process creates through `/dev/uhid`. Android treats it as real

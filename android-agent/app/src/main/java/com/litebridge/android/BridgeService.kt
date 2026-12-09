@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -132,15 +133,29 @@ class BridgeService : Service() {
 
     /** Another device's keyboard and mouse drive this phone through the Shizuku watcher's virtual device. */
     private fun onInput(packet: ByteArray) {
-        if (packet.firstOrNull()?.toInt() == UhidInput.PROBE) return link?.sendBinary(packet) ?: Unit
+        if (packet.firstOrNull()?.toInt() == UhidInput.PROBE) {
+            link?.sendBinary(packet)
+            link?.sendBinary(arrivals.report())
+            return
+        }
+        if (packet.firstOrNull()?.toInt() == UhidInput.MOUSE_MOVE || packet.firstOrNull()?.toInt() == UhidInput.MOUSE_TOTAL) arrivals.moved()
         if (shizukuClipboard?.input(packet) == false) mainExecutor.execute { controlUnavailable() }
     }
 
     private var controller: String? = null
+    private val arrivals = Arrivals()
     private var udpMoves: UdpMoves? = null
+
+    /** Keeps Wi-Fi out of power save while controlled; otherwise the router holds packets for the phone for up to ~100 ms. */
+    private val lowLatency by lazy {
+        getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "LiteBridge:control")
+            .apply { setReferenceCounted(false) }
+    }
 
     private fun startControl(label: String, udp: JSONObject?) {
         controller = label
+        arrivals.reset()
+        lowLatency.acquire()
         udpMoves?.close()
         udpMoves = udp?.let { offer ->
             val account = prefs.account ?: return@let null
@@ -158,6 +173,7 @@ class BridgeService : Service() {
     private fun endControl() {
         if (controller == null) return
         controller = null
+        lowLatency.release()
         udpMoves?.close()
         udpMoves = null
         shizukuClipboard?.endInput()

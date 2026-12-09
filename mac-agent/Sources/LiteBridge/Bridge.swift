@@ -32,6 +32,8 @@ final class Bridge {
     private(set) var roundTrips: [Double] = [] {
         didSet { onStateChange(state) }
     }
+    /// How evenly movement reached the phone in the latest session, as the phone reports it.
+    private(set) var arrivals: (moves: Int, over30: Int, over100: Int, longest: Int)?
     var toggleShortcut = Settings.toggleShortcut {
         didSet {
             Settings.toggleShortcut = toggleShortcut
@@ -94,6 +96,7 @@ final class Bridge {
         }
         guard capture.start() else { return }
         roundTrips = []
+        arrivals = nil
         controlling = target
         hub.send(encodeControl(active: true, target: target.id))
         sendProbe()
@@ -118,6 +121,13 @@ final class Bridge {
     }
 
     private func probeReturned(_ packet: Data) {
+        let bytes = [UInt8](packet)
+        if bytes.count == 13, bytes[0] == 0x7E {
+            let u16 = { (i: Int) in Int(bytes[i]) << 8 | Int(bytes[i + 1]) }
+            let moves = bytes[1...4].reduce(0) { $0 << 8 | Int($1) }
+            arrivals = (moves, u16(5), u16(9), u16(11))
+            return
+        }
         guard packet.count == 13, packet.first == 0x7F else { return }
         let sent = packet.dropFirst().prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
         let ms = Double(DispatchTime.now().uptimeNanoseconds &- sent) / 1_000_000

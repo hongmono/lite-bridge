@@ -103,6 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let median = trips[trips.count / 2], worst = trips[trips.count * 95 / 100]
             text += String(format: "\n최근 조작 왕복 %.0fms (느릴 때 %.0fms, %d회 측정)", median, worst, trips.count)
         }
+        if let a = bridge.arrivals, a.moves > 0 {
+            text += "\n휴대폰 도착: 이동 \(a.moves)개 · 30ms 넘게 멈춤 \(a.over30)번 · 100ms 넘게 \(a.over100)번 · 최대 \(a.longest)ms"
+        }
         statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "LiteBridge")
         statusLine.title = text
     }

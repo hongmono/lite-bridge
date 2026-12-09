@@ -121,9 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             window.title = "LiteBridge 설정"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.center()
             settingsWindow = window
         }
+        if let window = settingsWindow { place(window) }
         // A menu-bar app asking to activate is only a request since macOS 14, and the menu that was just
         // open often wins, leaving the window behind other apps. Ordering it front regardless always shows it.
         NSApp.activate()
@@ -136,6 +136,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self?.settingsWindow?.makeFirstResponder(nil)
         }
         if let path = ProcessInfo.processInfo.environment["LITEBRIDGE_SNAPSHOT"] { snapshotSettings(to: path) }
+    }
+
+    /// With several displays the window would otherwise reopen wherever it first appeared, out of sight.
+    /// It goes to the middle of the display the menu was clicked on, unless it is already there.
+    private func place(_ window: NSWindow) {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return }
+        if window.isVisible, window.screen == screen { return }
+        let area = screen.visibleFrame, size = window.frame.size
+        let y = min(area.maxY - size.height, area.midY - size.height / 2)
+        window.setFrameOrigin(NSPoint(x: area.midX - size.width / 2, y: max(area.minY, y)))
     }
 
     /// Writes the settings window as a PNG, for checking the layout without screen-recording permission.

@@ -82,6 +82,8 @@ class MainActivity : Activity() {
         BridgeService.statusListener = { runOnUiThread { render() } }
         BridgeService.devicesListener = { runOnUiThread { render() } }
         ShizukuClipboard.stateListener = { runOnUiThread { render() } }
+        Updates.listener = { runOnUiThread { render() } }
+        if (System.currentTimeMillis() - Updates.lastChecked > UPDATE_RECHECK_MS) Updates.refresh(this, quietly = true)
         BridgeService.refreshShizuku()
         render()
     }
@@ -90,6 +92,7 @@ class MainActivity : Activity() {
         BridgeService.statusListener = null
         BridgeService.devicesListener = null
         ShizukuClipboard.stateListener = null
+        Updates.listener = null
         super.onPause()
     }
 
@@ -129,8 +132,33 @@ class MainActivity : Activity() {
         content.addView(ui.card(
             ui.text("휴대폰 → 다른 기기: Shizuku를 켜 두면 복사만 해도 보냅니다. 없으면 공유 메뉴의 'Mac으로 보내기'나 빠른 설정 타일 'Mac으로 클립보드'를 쓰세요.", 14f, p.muted),
             ui.text("다른 기기 → 휴대폰: 다른 기기에서 복사하면 바로 휴대폰 클립보드에 들어갑니다.", 14f, p.muted),
-            ui.text("LiteBridge ${packageManager.getPackageInfo(packageName, 0).versionName}", 12f, p.muted),
         ))
+        content.addView(ui.sectionTitle("업데이트"))
+        content.addView(updateCard())
+    }
+
+    private fun updateCard(): View {
+        val p = ui.palette
+        val state = Updates.state
+        val status = when (state) {
+            Updates.State.Idle -> "확인 전"
+            Updates.State.Checking -> "확인 중…"
+            Updates.State.UpToDate -> "최신 버전입니다"
+            is Updates.State.Available -> "새 버전 ${state.update.version}"
+            is Updates.State.Installing -> "${state.update.version} 내려받는 중…"
+            is Updates.State.Failed -> state.message
+        }
+        val views = mutableListOf<View>(
+            ui.text("LiteBridge ${Updates.current(this)}", 15f, bold = true),
+            ui.text(status, 14f, if (state is Updates.State.Failed) p.problem else p.muted),
+        )
+        Updates.installable?.summary?.let { views += ui.text(it, 13f, p.muted) }
+        when {
+            Updates.installable != null -> views += ui.button("업데이트 설치", filled = true) { Updates.install(this) }
+            state != Updates.State.Checking && state !is Updates.State.Installing ->
+                views += ui.button("업데이트 확인", filled = false) { Updates.refresh(this) }
+        }
+        return ui.card(*views.toTypedArray())
     }
 
     private fun enrollCard(): View {
@@ -373,6 +401,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val UPDATE_RECHECK_MS = 60 * 60 * 1000L
         private const val LISTENER = "com.litebridge.android/.OtpListener"
         /** The listener only sees unredacted text after it rebinds, hence the disallow/allow pair. */
         const val GRANT_SENSITIVE = "adb shell appops set com.litebridge.android RECEIVE_SENSITIVE_NOTIFICATIONS allow && " +

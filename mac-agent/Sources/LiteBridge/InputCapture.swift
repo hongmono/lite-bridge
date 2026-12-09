@@ -14,11 +14,16 @@ final class InputCapture {
     /// The key that switches the phone between Korean and English (a Mac virtual key code).
     var languageKey = KeyMap.capsLock
     var toggleShortcut = Shortcut.standard
+    var phoneShortcuts: [PhoneAction: Shortcut] = [:]
+    /// A phone shortcut was pressed; its key never reaches the phone.
+    var onAction: (PhoneAction) -> Void = { _ in }
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var scroll = (x: 0.0, y: 0.0)
     private var held: Set<Int64> = []
+    /// Keys whose press became a phone action; only their release is swallowed too.
+    private var actionKeys: Set<UInt16> = []
     /// Mouse movement is summed and sent at most every 8 ms: a 1000 Hz mouse would otherwise send
     /// a thousand messages a second, which a mobile network delivers in bursts.
     private var pendingMove = (dx: 0, dy: 0)
@@ -65,6 +70,7 @@ final class InputCapture {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         scroll = (0, 0)
         held = []
+        actionKeys = []
         pendingMove = (0, 0)
         CGAssociateMouseAndMouseCursorPosition(0)
         NSApp.activate()
@@ -170,14 +176,22 @@ final class InputCapture {
     private func key(_ event: CGEvent, down: Bool) {
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
-        let shortcut = toggleShortcut
-        if down, code == shortcut.keyCode, flags.contains(.maskCommand) == shortcut.command,
-           flags.contains(.maskAlternate) == shortcut.option, flags.contains(.maskControl) == shortcut.control,
-           flags.contains(.maskShift) == shortcut.shift {
-            return onEnd()
+        let pressed = { (shortcut: Shortcut) in
+            shortcut.matches(
+                keyCode: code, command: flags.contains(.maskCommand), option: flags.contains(.maskAlternate),
+                control: flags.contains(.maskControl), shift: flags.contains(.maskShift)
+            )
+        }
+        if down, pressed(toggleShortcut) { return onEnd() }
+        let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        if !down, actionKeys.remove(code) != nil { return }
+        if down, let action = phoneShortcuts.first(where: { pressed($0.value) })?.key {
+            actionKeys.insert(code)
+            if !repeated || action.repeats { onAction(action) }
+            return
         }
         // The phone repeats a held key itself.
-        if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
+        if repeated { return }
         let controlSpace = code == UInt16(kVK_Space) && flags.contains(.maskControl)
             && !flags.contains(.maskCommand) && !flags.contains(.maskAlternate)
         if code == languageKey || code == UInt16(kVK_JIS_Kana) || controlSpace {

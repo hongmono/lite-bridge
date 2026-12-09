@@ -63,6 +63,11 @@ class ClipWatcherService : IClipWatcher.Stub() {
     private val input = UhidInput()
 
     override fun input(packet: ByteArray) {
+        if (packet.size >= 3 && packet[0].toInt() == PHONE_KEY) {
+            val keyCode = (packet[1].toInt() and 0xFF) shl 8 or (packet[2].toInt() and 0xFF)
+            runCatching { PhoneKeys.press(keyCode) }.onFailure { callback?.onError("휴대폰 키를 누르지 못했습니다: $it") }
+            return
+        }
         runCatching { input.handle(packet) }.onFailure { callback?.onError("입력 장치를 만들지 못했습니다: $it") }
     }
 
@@ -145,5 +150,6 @@ class ClipWatcherService : IClipWatcher.Stub() {
         private const val LISTENER_DESCRIPTOR = "android.content.IOnPrimaryClipChangedListener"
         private const val SHELL_PACKAGE = "com.android.shell"
         private const val DUPLICATE_WINDOW_MS = 1_500L
+        private const val PHONE_KEY = 0x05
     }
 }

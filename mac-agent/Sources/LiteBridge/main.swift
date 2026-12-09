@@ -8,7 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let pauseItem = NSMenuItem(title: "클립보드 공유 일시정지", action: #selector(togglePause), keyEquivalent: "")
-    private let controlItem = NSMenuItem(title: "", action: #selector(toggleControl), keyEquivalent: "")
+    /// One item per phone online, or a single "end control" item; rebuilt each time the menu opens.
+    private var controlItems: [NSMenuItem] = []
+    private let updateItem = NSMenuItem(title: "", action: #selector(installUpdate), keyEquivalent: "")
     private let bridge = Bridge()
     private var settingsWindow: NSWindow?
 
@@ -50,10 +52,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(.separator())
-        controlItem.target = self
-        menu.addItem(controlItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
+        updateItem.target = self
+        updateItem.isHidden = true
+        menu.addItem(updateItem)
         let settings = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -67,20 +70,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if let device = bridge.controlling {
-            controlItem.title = "\(device.label) 조작 끝내기  \(bridge.toggleShortcut.display)"
-            controlItem.isEnabled = true
-        } else if let device = bridge.controlTarget {
-            controlItem.title = "\(device.label) 조작하기  \(bridge.toggleShortcut.display)"
-            controlItem.isEnabled = true
-        } else {
-            controlItem.title = "조작할 휴대폰이 연결되어 있지 않음"
-            controlItem.isEnabled = false
+        controlItems.forEach(menu.removeItem)
+        controlItems = makeControlItems()
+        for (offset, item) in controlItems.enumerated() { menu.insertItem(item, at: 2 + offset) }
+        switch bridge.updater.state {
+        case .available(let update):
+            updateItem.title = "LiteBridge \(update.version)(으)로 업데이트"
+            updateItem.isEnabled = true
+            updateItem.isHidden = false
+        case .installing(let update):
+            updateItem.title = "LiteBridge \(update.version) 설치 중…"
+            updateItem.isEnabled = false
+            updateItem.isHidden = false
+        default:
+            updateItem.isHidden = true
         }
     }
 
-    @objc private func toggleControl() {
-        bridge.toggleControl()
+    @objc private func installUpdate() {
+        bridge.updater.install()
+    }
+
+    /// The phone the toggle shortcut would control carries the shortcut and a check mark.
+    private func makeControlItems() -> [NSMenuItem] {
+        let shortcut = bridge.toggleShortcut.display
+        if let device = bridge.controlling {
+            let item = NSMenuItem(title: "\(device.label) 조작 끝내기  \(shortcut)", action: #selector(endControl), keyEquivalent: "")
+            item.target = self
+            return [item]
+        }
+        let online = bridge.phones.filter(\.online)
+        guard !online.isEmpty else {
+            let item = NSMenuItem(title: "조작할 휴대폰이 연결되어 있지 않음", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            return [item]
+        }
+        let target = bridge.controlTarget?.id
+        return online.map { phone in
+            let chosen = phone.id == target && online.count > 1
+            let title = "\(phone.label) 조작하기" + (phone.id == target ? "  \(shortcut)" : "")
+            let item = NSMenuItem(title: title, action: #selector(controlPhone(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = phone.id
+            item.state = chosen ? .on : .off
+            return item
+        }
+    }
+
+    @objc private func controlPhone(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let phone = bridge.phones.first(where: { $0.id == id }) else { return }
+        bridge.control(phone)
+    }
+
+    @objc private func endControl() {
+        bridge.endControl()
     }
 
     private func render(_ state: HubClient.State) {

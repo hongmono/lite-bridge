@@ -37,8 +37,21 @@ final class Bridge {
     var toggleShortcut = Settings.toggleShortcut {
         didSet {
             Settings.toggleShortcut = toggleShortcut
-            capture.toggleShortcut = toggleShortcut
             hotKey?.register(toggleShortcut)
+            configureCapture()
+        }
+    }
+    private(set) var phoneShortcuts = Settings.phoneShortcuts {
+        didSet {
+            Settings.phoneShortcuts = phoneShortcuts
+            configureCapture()
+        }
+    }
+    /// The phone the user chose to control; nil means the first phone online.
+    var preferredTargetID = Settings.controlTargetID {
+        didSet {
+            Settings.controlTargetID = preferredTargetID
+            if controlling != nil, let target = controlTarget { switchControl(to: target) }
         }
     }
     /// Experiment: mouse movement over UDP instead of the WebSocket. Takes effect on the next control session.
@@ -48,20 +61,24 @@ final class Bridge {
     var languageKey = Settings.languageKey {
         didSet {
             Settings.languageKey = languageKey
-            capture.languageKey = languageKey
-        capture.toggleShortcut = toggleShortcut
+            configureCapture()
         }
     }
+
+    let updater = Updater()
 
     @ObservationIgnored var onStateChange: (HubClient.State) -> Void = { _ in }
     @ObservationIgnored private let hub = HubClient()
     @ObservationIgnored private var clipboard: ClipboardSync!
     @ObservationIgnored private let capture = InputCapture()
     @ObservationIgnored private var hotKey: ControlHotKey?
+    /// Tags this session's latency probes, so a reply from a phone controlled earlier is dropped.
+    @ObservationIgnored private var probeSession: UInt32 = 0
 
     init() {
         clipboard = ClipboardSync(hub: hub) { [weak self] title, body in self?.notify(title, body) }
         clipboard.features = features
+        updater.notify = { [weak self] in self?.notify($0, $1) }
         hub.onState = { [weak self] state in
             guard let self else { return }
             self.state = state
@@ -74,18 +91,71 @@ final class Bridge {
         }
         hub.onFrame = { [weak self] in self?.handle($0) }
         hub.onBinary = { [weak self] in self?.probeReturned($0) }
-        capture.languageKey = languageKey
+        configureCapture()
         capture.onPacket = { [hub] in hub.sendBinary($0) }
         capture.onEnd = { [weak self] in self?.endControl() }
+        capture.onAction = { [weak self] in self?.perform($0) }
         hotKey = ControlHotKey { [weak self] in self?.toggleControl() }
         hotKey?.register(toggleShortcut)
     }
 
-    /// The phone that "start control" drives: the first Android device online.
-    var controlTarget: DeviceInfo? { otherDevices.first { $0.online && $0.platform == "android" } }
+    private func configureCapture() {
+        capture.languageKey = languageKey
+        capture.toggleShortcut = toggleShortcut
+        capture.phoneShortcuts = phoneShortcuts
+    }
+
+    /// Binds `shortcut` to `action`, taking it away from any other action; nil unbinds.
+    func bind(_ action: PhoneAction, to shortcut: Shortcut?) {
+        var bindings = phoneShortcuts.filter { other in shortcut.map { !other.value.sameKeys(as: $0) } ?? true }
+        bindings[action] = shortcut
+        phoneShortcuts = bindings
+    }
+
+    /// Sets the toggle shortcut, unbinding a phone action that had the same keys.
+    func bindToggle(to shortcut: Shortcut) {
+        phoneShortcuts = phoneShortcuts.filter { !$0.value.sameKeys(as: shortcut) }
+        toggleShortcut = shortcut
+    }
+
+    /// Every phone registered on the hub, online or not.
+    var phones: [DeviceInfo] { otherDevices.filter { $0.platform == "android" } }
+
+    /// The phone that "start control" drives.
+    var controlTarget: DeviceInfo? { LiteBridgeCore.controlTarget(among: otherDevices, preferred: preferredTargetID) }
 
     func toggleControl() {
         if controlling != nil { endControl() } else { startControl() }
+    }
+
+    /// Controls `phone` from now on: starts control, or moves an ongoing one over to it.
+    func control(_ phone: DeviceInfo) {
+        preferredTargetID = phone.id
+        if controlling == nil { startControl() }
+    }
+
+    private func perform(_ action: PhoneAction) {
+        if let code = action.androidKeyCode { return hub.sendBinary(InputPacket.phoneKey(code)) }
+        switch action {
+        case .nextPhone:
+            guard let current = controlling, let next = nextControlTarget(after: current.id, among: otherDevices) else { return }
+            preferredTargetID = next.id
+        default:
+            break
+        }
+    }
+
+    /// Keeps the Mac's input captured and points it at another phone. The hub ends the old route
+    /// ("switched") and the old phone lets go of every key and button.
+    private func switchControl(to target: DeviceInfo) {
+        guard let current = controlling, current.id != target.id else { return }
+        capture.udpMoves?.close()
+        capture.udpMoves = nil
+        roundTrips = []
+        arrivals = nil
+        controlling = target
+        hub.send(encodeControl(active: true, target: target.id))
+        sendProbe()
     }
 
     func startControl() {
@@ -113,10 +183,16 @@ final class Bridge {
     }
 
     /// Measures input latency: the phone echoes the probe, which carries the send time.
+    /// Each call starts a new probe chain and retires the previous one.
     private func sendProbe() {
+        probeSession &+= 1
+        sendProbe(session: probeSession)
+    }
+
+    private func sendProbe(session: UInt32) {
         var packet = Data([0x7F])
         withUnsafeBytes(of: DispatchTime.now().uptimeNanoseconds.bigEndian) { packet.append(contentsOf: $0) }
-        packet.append(contentsOf: [0, 0, 0, 0])
+        withUnsafeBytes(of: session.bigEndian) { packet.append(contentsOf: $0) }
         hub.sendBinary(packet)
     }
 
@@ -128,14 +204,16 @@ final class Bridge {
             arrivals = (moves, u16(5), u16(9), u16(11))
             return
         }
-        guard packet.count == 13, packet.first == 0x7F else { return }
-        let sent = packet.dropFirst().prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        guard bytes.count == 13, bytes[0] == 0x7F else { return }
+        let session = bytes[9...12].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        guard session == probeSession else { return }
+        let sent = bytes[1...8].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
         let ms = Double(DispatchTime.now().uptimeNanoseconds &- sent) / 1_000_000
         roundTrips.append(ms)
         if controlling != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                guard self?.controlling != nil else { return }
-                self?.sendProbe()
+                guard let self, controlling != nil, session == probeSession else { return }
+                sendProbe(session: session)
             }
         }
     }
@@ -146,6 +224,7 @@ final class Bridge {
         clipboard.start()
         registerLoginItemOnFirstLaunch()
         requestNotifications()
+        updater.start()
     }
 
     func requestNotifications() {
@@ -233,8 +312,9 @@ final class Bridge {
             guard controlling?.id == target, udpInput, let host = link?.address.base.host else { return }
             capture.udpMoves?.close()
             capture.udpMoves = UdpMoves(host: host, port: offer.port, tokenBase64: offer.token)
-        case .controlMode(let active, _, _, let reason, _):
-            if !active, controlling != nil {
+        case .controlMode(let active, let target, _, let reason, _):
+            // Switching phones ends the old route with "switched", which may arrive after switching back.
+            if !active, controlling?.id == target, reason != "switched" {
                 NSLog("LiteBridge: hub ended control (%@)", reason ?? "")
                 endControl(tellHub: false)
             }

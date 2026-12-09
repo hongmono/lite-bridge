@@ -19,7 +19,7 @@ final class SettingsForm {
     var recording: KeySetting?
     @ObservationIgnored private var keyMonitor: Any?
 
-    enum KeySetting { case languageKey, shortcut }
+    enum KeySetting: Equatable { case languageKey, shortcut, action(PhoneAction) }
 
     /// Takes the next key pressed in the settings window, modifier keys included. Esc cancels.
     func recordLanguageKey(_ done: @escaping (UInt16) -> Void) {
@@ -34,21 +34,18 @@ final class SettingsForm {
         }
     }
 
-    /// Takes the next key combination that can serve as a shortcut; plain typing keys are ignored.
-    func recordShortcut(_ done: @escaping (Shortcut) -> Void) {
-        record(.shortcut, [.keyDown]) { event in
+    /// Takes the next key combination that can serve as a shortcut; plain typing keys are ignored,
+    /// and so is any combination `accept` turns down.
+    func recordShortcut(_ setting: KeySetting, accept: @escaping (Shortcut) -> Bool) {
+        record(setting, [.keyDown]) { event in
             let flags = event.modifierFlags
-            let key = KeyMap.isFunctionKey(event.keyCode) || event.keyCode == 0x31
-                ? KeyMap.name(forKeyCode: event.keyCode)
-                : (event.charactersIgnoringModifiers ?? "").uppercased()
+            let key = KeyMap.keyLabel(forKeyCode: event.keyCode) ?? (event.charactersIgnoringModifiers ?? "").uppercased()
             let shortcut = Shortcut(
                 keyCode: event.keyCode, key: key.isEmpty ? KeyMap.name(forKeyCode: event.keyCode) : key,
                 command: flags.contains(.command), option: flags.contains(.option),
                 control: flags.contains(.control), shift: flags.contains(.shift)
             )
-            guard shortcut.isUsable else { return false }
-            done(shortcut)
-            return true
+            return shortcut.isUsable && accept(shortcut)
         }
     }
 
@@ -88,6 +85,7 @@ struct SettingsView: View {
                     Toggle("받았을 때 알림 보기", isOn: $bridge.features.notifications)
                 }
                 ControlSection(bridge: bridge, form: form)
+                PhoneShortcutsSection(bridge: bridge, form: form)
             } else {
                 EnrollSection(bridge: bridge, form: form)
             }
@@ -235,13 +233,26 @@ private struct ControlSection: View {
 
     var body: some View {
         Section {
-            row(.shortcut, value: bridge.toggleShortcut.display, prompt: "조합을 누르세요… (Esc 취소)") {
-                form.recordShortcut { bridge.toggleShortcut = $0 }
+            Picker(selection: Binding(get: { bridge.preferredTargetID }, set: { bridge.preferredTargetID = $0 })) {
+                Text("자동 (먼저 연결된 휴대폰)").tag(String?.none)
+                ForEach(bridge.phones) { phone in
+                    Text(phone.online ? phone.label : "\(phone.label) (오프라인)").tag(Optional(phone.id))
+                }
+                // Until the hub lists devices, the saved choice still needs a row to show.
+                if let id = bridge.preferredTargetID, !bridge.phones.contains(where: { $0.id == id }) {
+                    Text("저장된 휴대폰").tag(Optional(id))
+                }
+            } label: {
+                Text("조작할 휴대폰")
+                Text("고른 휴대폰이 꺼져 있으면 연결된 다른 휴대폰을 조작합니다")
+            }
+            KeyRow(form: form, setting: .shortcut, value: bridge.toggleShortcut.display, prompt: "조합을 누르세요… (Esc 취소)") {
+                form.recordShortcut(.shortcut) { bridge.bindToggle(to: $0); return true }
             } label: {
                 Text("조작 전환 단축키")
                 Text("휴대폰 조작을 시작하고 Mac으로 돌아옵니다")
             }
-            row(.languageKey, value: KeyMap.name(forKeyCode: bridge.languageKey), prompt: "키를 누르세요… (Esc 취소)") {
+            KeyRow(form: form, setting: .languageKey, value: KeyMap.name(forKeyCode: bridge.languageKey), prompt: "키를 누르세요… (Esc 취소)") {
                 form.recordLanguageKey { bridge.languageKey = $0 }
             } label: {
                 Text("한영 전환 키")
@@ -259,20 +270,128 @@ private struct ControlSection: View {
         }
     }
 
-    private func row(
-        _ setting: SettingsForm.KeySetting, value: String, prompt: String,
-        record: @escaping () -> Void, @ViewBuilder label: () -> some View
-    ) -> some View {
+}
+
+/// Shortcuts for what a phone keyboard lacks: Home, Back, Recents and the like.
+private struct PhoneShortcutsSection: View {
+    let bridge: Bridge
+    let form: SettingsForm
+
+    var body: some View {
+        Section {
+            ForEach(PhoneAction.allCases, id: \.self) { action in
+                let shortcut = bridge.phoneShortcuts[action]
+                KeyRow(form: form, setting: .action(action), value: shortcut?.display ?? "없음", prompt: "조합을 누르세요… (Esc 취소)") {
+                    form.recordShortcut(.action(action)) { shortcut in
+                        guard !shortcut.sameKeys(as: bridge.toggleShortcut) else { return false }
+                        bridge.bind(action, to: shortcut)
+                        return true
+                    }
+                } clear: {
+                    shortcut.map { _ in { bridge.bind(action, to: nil) } }
+                } label: {
+                    Text(action.title)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("기본값으로") {
+                    form.stopRecording()
+                    for action in PhoneAction.allCases { bridge.bind(action, to: PhoneAction.defaults[action]) }
+                }
+            }
+        } header: {
+            Text("휴대폰 단축키")
+        } footer: {
+            Text("휴대폰을 조작하는 동안에만 쓰입니다. 조작 전환 단축키와 같은 조합은 받지 않고, 다른 동작에 이미 쓴 조합을 고르면 그 동작에서는 빠집니다.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A setting that takes a key press: shows the current value, or the prompt while recording.
+private struct KeyRow<Label: View>: View {
+    let form: SettingsForm
+    let setting: SettingsForm.KeySetting
+    let value: String
+    let prompt: String
+    let record: () -> Void
+    var clear: () -> (() -> Void)? = { nil }
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
         LabeledContent {
             HStack {
                 Text(form.recording == setting ? prompt : value).foregroundStyle(.secondary)
                 Button(form.recording == setting ? "취소" : "변경") {
                     if form.recording == setting { form.stopRecording() } else { record() }
                 }
+                if let clear = clear(), form.recording != setting {
+                    Button { clear() } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("단축키 지우기")
+                } else if case .action = setting {
+                    // Keeps the 변경 buttons in one column whether or not a row has a shortcut to clear.
+                    Image(systemName: "xmark.circle.fill").hidden()
+                }
             }
         } label: {
             label()
         }
+    }
+}
+
+private struct UpdateSection: View {
+    @Bindable var updater: Updater
+
+    var body: some View {
+        Section {
+            LabeledContent("현재 버전", value: Updater.currentVersion?.description ?? "개발 빌드")
+            if Updater.canUpdate {
+                Toggle("자동으로 업데이트 확인", isOn: $updater.automatic)
+                LabeledContent {
+                    switch updater.state {
+                    case .idle, .upToDate, .failed:
+                        Button("지금 확인") { updater.check() }
+                    case .checking:
+                        ProgressView().controlSize(.small)
+                    case .available:
+                        Button("설치하고 다시 열기") { updater.install() }.buttonStyle(.borderedProminent)
+                    case .installing:
+                        ProgressView().controlSize(.small)
+                    }
+                } label: {
+                    Text(status)
+                    if let detail { Text(detail) }
+                }
+            }
+        } header: {
+            Text("업데이트")
+        } footer: {
+            Text(Updater.canUpdate
+                ? "GitHub Releases에서 12시간마다 새 버전을 찾습니다. 설치할 때는 같은 개발자가 서명한 앱인지 확인합니다."
+                : "개발 빌드는 자동으로 업데이트하지 않습니다.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var status: String {
+        switch updater.state {
+        case .idle: "확인 전"
+        case .checking: "확인 중…"
+        case .upToDate: "최신 버전입니다"
+        case .available(let update): "새 버전 \(update.version)"
+        case .installing(let update): "\(update.version) 내려받는 중…"
+        case .failed(let message): message
+        }
+    }
+
+    private var detail: String? {
+        if case .available(let update) = updater.state {
+            return update.summary
+        }
+        return updater.lastChecked.map { "마지막 확인: \($0.formatted(date: .abbreviated, time: .shortened))" }
     }
 }
 
@@ -313,11 +432,7 @@ private struct PermissionsSection: View {
                 }
             }
         }
-        Section {
-            Text("LiteBridge \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")")
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-        }
+        UpdateSection(updater: bridge.updater)
     }
 
     private func openNotificationSettings() {

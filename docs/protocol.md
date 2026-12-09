@@ -174,6 +174,7 @@ from a target goes back to its controller. Without a route the hub drops it.
 | `0x02` | MOUSE_BUTTON | button UInt8 (1 left, 2 right, 3 middle), action UInt8 (0 up, 1 down) | 3 |
 | `0x03` | MOUSE_SCROLL | horizontal Int16 (positive right), vertical Int16 (positive up), in wheel steps | 5 |
 | `0x04` | KEY_EVENT | HID usage UInt16, modifiers UInt8, action UInt8 (0 up, 1 down) | 5 |
+| `0x05` | PHONE_KEY | Android `KeyEvent` keycode UInt16 | 3 |
 | `0x7E` | ARRIVALS (phone to controller) | moves UInt32, gaps over 30, 60 and 100 ms UInt16 each, longest gap UInt16 (ms) | 13 |
 | `0x7F` | PROBE | sender clock UInt64 (ns), 4 reserved bytes | 13 |
 
@@ -185,11 +186,19 @@ with a key, because Android opens its app drawer when Meta is pressed and
 released alone. The language key the user picks is sent as Shift+Space, Samsung
 Keyboard's language switch.
 
+`PHONE_KEY` asks the phone to press and release an Android key that a keyboard
+lacks, such as Home (3), Back (4), Recents (187) or a volume key. The Shizuku
+shell process injects it through the input manager instead of the virtual
+keyboard. The Mac sends it for the phone shortcuts the user binds in settings.
+A phone without this packet type ignores it.
+
 The Mac sums mouse movement and sends at most one `MOUSE_MOVE` every 8 ms. A
 high-rate mouse would otherwise send up to a thousand packets a second, which a
 mobile network delivers in bursts and the pointer then stutters.
 
-The phone answers a `PROBE` by sending the same 13 bytes back. The Mac measures
+The phone answers a `PROBE` by sending the same 13 bytes back. The Mac puts a
+session number in the 4 reserved bytes and drops replies from an earlier
+session, such as one from a phone it just switched away from. The Mac measures
 the round trip through the hub to report input latency. The phone then sends
 `ARRIVALS`: how evenly movement has reached it since control began. Gaps over
 500 ms count as the user resting the mouse and are left out. The Mac shows both

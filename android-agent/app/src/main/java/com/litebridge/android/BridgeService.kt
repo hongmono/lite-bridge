@@ -52,9 +52,36 @@ class BridgeService : Service() {
         manager.createNotificationChannel(NotificationChannel(CHANNEL_FILES, "파일", NotificationManager.IMPORTANCE_DEFAULT))
         manager.createNotificationChannel(NotificationChannel(CHANNEL_RECEIVED, "받은 클립보드", NotificationManager.IMPORTANCE_DEFAULT))
         manager.createNotificationChannel(NotificationChannel(CHANNEL_SETUP, "설정 필요", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_UPDATES, "업데이트", NotificationManager.IMPORTANCE_DEFAULT))
         startForeground(NOTIFICATION_ID, statusNotification("허브에 연결 중…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
         shizukuClipboard = ShizukuClipboard(this, ::onCopied, ::onCopiedImage, ::onShizukuState).also { it.start() }
+        checkForUpdate.run()
+    }
+
+    private val updateTimer = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Looks for a release every 12 hours and announces each new version once. */
+    private val checkForUpdate: Runnable = object : Runnable {
+        override fun run() {
+            Updates.refresh(this@BridgeService, quietly = true) { update ->
+                val seen = getSharedPreferences("updates", MODE_PRIVATE)
+                if (seen.getString("announced", null) == update.version) return@refresh
+                seen.edit().putString("announced", update.version).apply()
+                val open = PendingIntent.getActivity(
+                    this@BridgeService, 0, Intent(this@BridgeService, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+                )
+                val notification = Notification.Builder(this@BridgeService, CHANNEL_UPDATES)
+                    .setSmallIcon(R.drawable.ic_stat)
+                    .setContentTitle("LiteBridge ${update.version} 업데이트")
+                    .setContentText("눌러서 설치하세요")
+                    .setContentIntent(open)
+                    .setAutoCancel(true)
+                    .build()
+                getSystemService(NotificationManager::class.java).notify(UPDATE_ID, notification)
+            }
+            updateTimer.postDelayed(this, UPDATE_INTERVAL_MS)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -70,6 +97,7 @@ class BridgeService : Service() {
         shizukuClipboard = null
         closeLink()
         io.shutdownNow()
+        updateTimer.removeCallbacks(checkForUpdate)
         instance = null
         super.onDestroy()
     }
@@ -348,6 +376,9 @@ class BridgeService : Service() {
         private const val CHANNEL_FILES = "files"
         private const val CHANNEL_RECEIVED = "received"
         private const val CHANNEL_SETUP = "setup"
+        private const val CHANNEL_UPDATES = "updates"
+        private const val UPDATE_ID = 5
+        private const val UPDATE_INTERVAL_MS = 12 * 60 * 60 * 1000L
         private const val RECEIVED_ID = 2
         private const val SHIZUKU_ID = 3
         private const val CONTROL_ID = 4

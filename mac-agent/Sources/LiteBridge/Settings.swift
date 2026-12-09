@@ -49,6 +49,18 @@ enum Settings {
         set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "toggleShortcut") }
     }
 
+    /// Shortcuts for phone actions while controlling. A missing action is one the user left unbound.
+    static var phoneShortcuts: [PhoneAction: Shortcut] {
+        get { UserDefaults.standard.data(forKey: "phoneShortcuts").flatMap { try? JSONDecoder().decode([PhoneAction: Shortcut].self, from: $0) } ?? PhoneAction.defaults }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "phoneShortcuts") }
+    }
+
+    /// The device id of the phone the user chose to control; nil picks the first phone online.
+    static var controlTargetID: String? {
+        get { UserDefaults.standard.string(forKey: "controlTarget") }
+        set { UserDefaults.standard.set(newValue, forKey: "controlTarget") }
+    }
+
     static var features: Features {
         get { UserDefaults.standard.data(forKey: featuresKey).flatMap { try? JSONDecoder().decode(Features.self, from: $0) } ?? Features() }
         set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: featuresKey) }

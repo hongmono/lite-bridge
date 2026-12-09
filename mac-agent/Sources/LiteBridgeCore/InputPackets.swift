@@ -32,6 +32,12 @@ public enum InputPacket {
         packet(0x04) { $0.int16(Int(usage)); $0.append(modifiers); $0.append(down ? 1 : 0) }
     }
 
+    /// An Android key (a `KeyEvent` keycode) the phone presses and releases itself, for keys a
+    /// keyboard does not have: Home, Back, Recents, volume and the like.
+    public static func phoneKey(_ androidKeyCode: UInt16) -> Data {
+        packet(0x05) { $0.int16(Int(androidKeyCode)) }
+    }
+
     private static func packet(_ type: UInt8, _ body: (inout Data) -> Void) -> Data {
         var data = Data([type])
         body(&data)
@@ -58,7 +64,6 @@ public enum KeyMap {
     public static let leftShift: UInt8 = 0x02
     public static let space: UInt16 = 0x2C
 
-
     public static let capsLock: UInt16 = 0x39
 
     /// The device-specific bit a modifier key sets in an event's flags while it is down
@@ -71,13 +76,24 @@ public enum KeyMap {
 
     /// How the settings window names a key the user picked.
     public static func name(forKeyCode code: UInt16) -> String {
-        if let name = names[code] { return name }
+        if let name = names[code] ?? keyLabels[code] { return name }
         if let index = functionKeys.firstIndex(of: code) { return "F\(index + 1)" }
         return "키 코드 \(code)"
     }
 
+    /// How a shortcut shows a key whose typed character is invisible or misleading, like Tab or ←.
+    public static func keyLabel(forKeyCode code: UInt16) -> String? {
+        if let label = keyLabels[code] { return label }
+        return isFunctionKey(code) ? name(forKeyCode: code) : nil
+    }
+
+    private static let keyLabels: [UInt16: String] = [
+        0x31: "Space", 0x30: "⇥", 0x33: "⌫", 0x75: "⌦", 0x24: "↩", 0x4C: "⌤", 0x35: "⎋",
+        0x7B: "←", 0x7C: "→", 0x7D: "↓", 0x7E: "↑", 0x73: "↖", 0x77: "↘", 0x74: "⇞", 0x79: "⇟",
+    ]
+
     private static let names: [UInt16: String] = [
-        0x39: "Caps Lock", 0x68: "한/영", 0x31: "Space",
+        0x39: "Caps Lock", 0x68: "한/영",
         0x37: "왼쪽 Command", 0x36: "오른쪽 Command", 0x3A: "왼쪽 Option", 0x3D: "오른쪽 Option",
         0x3B: "왼쪽 Control", 0x3E: "오른쪽 Control", 0x38: "왼쪽 Shift", 0x3C: "오른쪽 Shift",
     ]
@@ -138,6 +154,78 @@ public struct Shortcut: Codable, Equatable, Sendable {
         (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "") + (command ? "⌘" : "") + key
     }
 
+    /// Whether a key press with these modifiers is this shortcut.
+    public func matches(keyCode: UInt16, command: Bool, option: Bool, control: Bool, shift: Bool) -> Bool {
+        keyCode == self.keyCode && command == self.command && option == self.option
+            && control == self.control && shift == self.shift
+    }
+
+    public func sameKeys(as other: Shortcut) -> Bool {
+        other.matches(keyCode: keyCode, command: command, option: option, control: control, shift: shift)
+    }
+
     /// A shortcut must not swallow ordinary typing: it needs a modifier other than Shift, or a function key.
     public var isUsable: Bool { command || option || control || KeyMap.isFunctionKey(keyCode) }
+}
+
+/// What a phone shortcut does while this Mac controls a phone.
+public enum PhoneAction: String, CaseIterable, Codable, CodingKeyRepresentable, Sendable {
+    case home, back, recents, notifications, screenshot, volumeUp, volumeDown, playPause, power, nextPhone
+
+    public var title: String {
+        switch self {
+        case .home: "홈"
+        case .back: "뒤로"
+        case .recents: "최근 앱"
+        case .notifications: "알림 창"
+        case .screenshot: "스크린샷"
+        case .volumeUp: "볼륨 크게"
+        case .volumeDown: "볼륨 작게"
+        case .playPause: "재생·일시정지"
+        case .power: "화면 켜기·끄기"
+        case .nextPhone: "다음 휴대폰으로 전환"
+        }
+    }
+
+    /// The Android `KeyEvent` keycode the phone presses; nil for what the Mac does itself.
+    public var androidKeyCode: UInt16? {
+        switch self {
+        case .home: 3
+        case .back: 4
+        case .recents: 187
+        case .notifications: 83
+        case .screenshot: 120
+        case .volumeUp: 24
+        case .volumeDown: 25
+        case .playPause: 85
+        case .power: 26
+        case .nextPhone: nil
+        }
+    }
+
+    /// Holding the shortcut repeats the action, as holding a volume key does.
+    public var repeats: Bool { self == .volumeUp || self == .volumeDown }
+
+    /// Control is the phone's Meta key, and recent Android versions use Meta with these keys for the
+    /// same actions, so the defaults take nothing the phone would otherwise do. The rest start unbound.
+    public static let defaults: [PhoneAction: Shortcut] = [
+        .home: Shortcut(keyCode: 0x04, key: "H", control: true),
+        .back: Shortcut(keyCode: 0x33, key: "⌫", control: true),
+        .recents: Shortcut(keyCode: 0x30, key: "⇥", control: true),
+        .notifications: Shortcut(keyCode: 0x2D, key: "N", control: true),
+    ]
+}
+
+/// The phone that starting control drives: the chosen one while it is online, otherwise the first
+/// phone online, so a single phone needs no choosing.
+public func controlTarget(among devices: [DeviceInfo], preferred: String?) -> DeviceInfo? {
+    let phones = devices.filter { $0.platform == "android" && $0.online }
+    return phones.first { $0.id == preferred } ?? phones.first
+}
+
+/// The online phone after `current`, wrapping around; nil when no other phone is online.
+public func nextControlTarget(after current: String, among devices: [DeviceInfo]) -> DeviceInfo? {
+    let phones = devices.filter { $0.platform == "android" && ($0.online || $0.id == current) }
+    guard let index = phones.firstIndex(where: { $0.id == current }) else { return phones.first { $0.online } }
+    return (phones[(index + 1)...] + phones[..<index]).first { $0.online }
 }

@@ -14,7 +14,7 @@ if [[ ${LITEBRIDGE_DEV:-} == 1 ]]; then
   bundle_id=com.litebridge.mac.dev
   app="build/LiteBridge Dev.app"
 fi
-version=${LITEBRIDGE_VERSION:-0.3.1}
+version=${LITEBRIDGE_VERSION:-0.4.0}
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp $binary "$app/Contents/MacOS/LiteBridge"

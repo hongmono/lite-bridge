@@ -19,6 +19,13 @@ public struct DeviceInfo: Codable, Equatable, Sendable, Identifiable {
     public let label: String
     public let platform: String
     public let online: Bool
+
+    public init(id: String, label: String, platform: String, online: Bool) {
+        self.id = id
+        self.label = label
+        self.platform = platform
+        self.online = online
+    }
 }
 
 public struct ClipText: Codable, Equatable, Sendable {

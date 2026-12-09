@@ -1,0 +1,175 @@
+import AppKit
+import LiteBridgeCore
+import UniformTypeIdentifiers
+
+/// Mirrors the Mac clipboard (text, files, images) to the hub and applies text, file and OTP frames from peers.
+/// `features` switches each kind off in both directions.
+@MainActor
+final class ClipboardSync {
+    static let otpLifetime: TimeInterval = 60
+    private static let excludedBundleIDs: Set<String> = [
+        "com.1password.1password",
+        "com.apple.Passwords",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+    ]
+    private static let privateMarkers: Set<NSPasteboard.PasteboardType> = [
+        NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
+    ]
+
+    var paused = false
+    var features = Features()
+    private let pasteboard = NSPasteboard.general
+    private let hub: HubClient
+    private let notify: (_ title: String, _ body: String) -> Void
+    private var lastChangeCount: Int
+    private var echo = EchoGuard()
+    private var otpClearTimer: Timer?
+    private var pollTimer: Timer?
+
+    init(hub: HubClient, notify: @escaping (_ title: String, _ body: String) -> Void) {
+        self.hub = hub
+        self.notify = notify
+        lastChangeCount = pasteboard.changeCount
+    }
+
+    func start() {
+        FileTransfer.prune()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+    }
+
+    /// Some image sources announce the change a moment before their data is readable, and apps that write
+    /// several representations do it in steps, so read once the pasteboard has settled.
+    private func poll() {
+        let changeCount = pasteboard.changeCount
+        guard changeCount != lastChangeCount else { return }
+        lastChangeCount = changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            MainActor.assumeIsolated { self?.capture(changeCount) }
+        }
+    }
+
+    private func capture(_ changeCount: Int) {
+        guard changeCount == pasteboard.changeCount, !paused, !isPrivate() else { return }
+
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        if features.files, let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL], !urls.isEmpty {
+            // Screenshot tools copy a file inside their own sandbox container, which macOS keeps other apps
+            // from reading; the image data they put next to it is still readable.
+            let png = currentImagePNG()
+            sendFile {
+                do {
+                    return try FileTransfer.prepare(fileURLs: urls)
+                } catch {
+                    guard let png else { throw error }
+                    return try FileTransfer.prepare(png: png)
+                }
+            }
+        } else if features.files, let png = currentImagePNG() {
+            sendFile { try FileTransfer.prepare(png: png) }
+        } else if features.text, let text = pasteboard.string(forType: .string), !text.isEmpty, text.utf8.count <= maxTextBytes {
+            let clip = ClipText(text: text)
+            guard !echo.isEcho(clip.sha256) else { return }
+            hub.send(encodeClipText(clip))
+        }
+    }
+
+    private func isPrivate() -> Bool {
+        if let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           Self.excludedBundleIDs.contains(bundleID) { return true }
+        return !Set(pasteboard.types ?? []).isDisjoint(with: Self.privateMarkers)
+    }
+
+    private func currentImagePNG() -> Data? {
+        let types = Set(pasteboard.types ?? [])
+        if types.contains(.png) { return pasteboard.data(forType: .png) }
+        guard types.contains(.tiff), let tiff = pasteboard.data(forType: .tiff) else { return nil }
+        return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+    }
+
+    /// Zipping and hashing run off the main thread; the echo check and the offer go back on it.
+    private func sendFile(_ prepare: @escaping @Sendable () throws -> PreparedFile) {
+        Task {
+            do {
+                let file = try await Task.detached(operation: prepare).value
+                guard !echo.isEcho(file.sha256) else { return }
+                let id = UUID().uuidString.lowercased()
+                guard let request = hub.request(path: "v1/files/\(id)") else { return }
+                try await FileTransfer.upload(file, as: id, request: request, session: hub.session)
+                let offer = FileOffer(id: id, sha256: file.sha256, filename: file.filename, mimeType: file.mimeType, size: file.size)
+                hub.send(encodeFileOffer(offer))
+            } catch {
+                notify("파일을 보내지 못했습니다", error.localizedDescription)
+            }
+        }
+    }
+
+    func apply(_ clip: ClipText, senderLabel: String) {
+        guard !paused, features.text else { return }
+        echo.noteReceived(clip.sha256)
+        pasteboard.clearContents()
+        pasteboard.setString(clip.text, forType: .string)
+        lastChangeCount = pasteboard.changeCount
+        notify("\(senderLabel)에서 텍스트 복사됨", Self.preview(clip.text))
+    }
+
+    func apply(_ offer: FileOffer, senderLabel: String) {
+        guard !paused, features.files, let request = hub.request(path: "v1/files/\(offer.id)") else { return }
+        let session = hub.session
+        Task {
+            do {
+                let url = try await FileTransfer.download(offer, request: request, session: session)
+                write(fileAt: url, mimeType: offer.mimeType, hash: offer.sha256)
+                let kind = offer.mimeType.hasPrefix("image/") ? "이미지" : "파일"
+                notify("\(senderLabel)에서 \(kind) 복사됨", offer.safeFilename)
+                Task.detached { FileTransfer.prune() }
+            } catch {
+                notify("파일을 받지 못했습니다", "\(offer.safeFilename): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Images also go on as image data, so apps that paste pictures (Slack, browsers) get pixels, not a file icon.
+    private func write(fileAt url: URL, mimeType: String, hash: String) {
+        echo.noteReceived(hash)
+        let item = NSPasteboardItem()
+        item.setString(url.absoluteString, forType: .fileURL)
+        if let type = UTType(mimeType: mimeType), type.conforms(to: .image), let data = try? Data(contentsOf: url) {
+            item.setData(data, forType: NSPasteboard.PasteboardType(type.identifier))
+            if type != .png, let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) {
+                item.setData(png, forType: .png)
+            }
+        }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+        lastChangeCount = pasteboard.changeCount
+    }
+
+    /// One line, cut short, so a long clip does not fill the banner.
+    private static func preview(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return line.count > 80 ? line.prefix(80) + "…" : line
+    }
+
+    func apply(_ otp: OtpDetected, senderLabel: String) {
+        guard features.otp else { return }
+        echo.noteReceived(sha256(otp.code))
+        pasteboard.clearContents()
+        pasteboard.setString(otp.code, forType: .string)
+        let changeCount = pasteboard.changeCount
+        lastChangeCount = changeCount
+        notify("\(senderLabel)에서 인증번호 \(otp.code) 복사됨", "\(Int(Self.otpLifetime))초 뒤 바뀌지 않았으면 삭제됩니다.")
+        otpClearTimer?.invalidate()
+        otpClearTimer = Timer.scheduledTimer(withTimeInterval: Self.otpLifetime, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.pasteboard.changeCount == changeCount else { return }
+                self.pasteboard.clearContents()
+                self.lastChangeCount = self.pasteboard.changeCount
+            }
+        }
+    }
+}
+

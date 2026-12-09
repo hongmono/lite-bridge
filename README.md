@@ -1,0 +1,216 @@
+# LiteBridge
+
+LiteBridge는 Mac과 Android 휴대폰을 잇는 가벼운 개인용 연동 도구입니다. 지금 할 수 있는 일은 세 가지입니다.
+
+- **클립보드 공유.** 한쪽에서 복사한 텍스트와 이미지가 다른 쪽 클립보드에 바로 들어갑니다.
+- **파일 보내기.** Mac에서 복사한 파일은 휴대폰 `다운로드/LiteBridge`로 갑니다. 휴대폰 파일은 공유 메뉴로 Mac에 보냅니다.
+- **인증번호 자동 복사.** 휴대폰에 온 문자·앱 알림에서 인증번호를 찾아 Mac 클립보드에 넣고, 60초 뒤 지웁니다.
+
+구성은 **허브 하나와 클라이언트 여러 개**입니다. 허브는 집 서버, Mac, 클라우드 VM 등 어디에나 둘 수 있습니다. Mac 앱과 Android 앱은 둘 다 허브에 TLS WebSocket으로 접속하고, 허브에 붙은 기기끼리 클립보드를 공유합니다.
+
+```
+ Mac 앱 ──┐                 ┌── Android 앱
+          ├── 허브 (Bun) ───┤
+ Mac 앱 ──┘    Tailscale    └── Android 앱
+```
+
+## 준비물
+
+| 대상 | 요구 사항 |
+| --- | --- |
+| 허브 | Docker, 또는 [Bun](https://bun.sh) 1.3 이상 |
+| 네트워크 | **[Tailscale](https://tailscale.com) 필수.** 허브와 모든 기기를 같은 tailnet에 넣습니다 |
+| Mac | macOS 14 이상 |
+| Android | Android 13 이상 |
+| 선택 | 휴대폰에서 복사만 해도 보내기, 가려진 인증번호 읽기: [Shizuku](https://shizuku.rikka.app) |
+
+설치 순서는 다음과 같습니다. 처음이면 15분쯤 걸립니다.
+
+1. 허브를 띄웁니다.
+2. [Releases](https://github.com/hongmono/lite-bridge/releases/latest)에서 Mac용 `LiteBridge-<버전>.dmg`와 Android용 `LiteBridge-<버전>.apk`를 받아 설치합니다.
+3. 각 앱에 허브의 Tailscale 주소만 입력합니다. 기기 토큰은 허브가 자동으로 발급하고 앱이 알아서 보관합니다.
+
+## 1. 허브 설치
+
+허브는 의존성 없는 Bun 프로그램 하나입니다. 데이터 디렉터리에 다음을 저장합니다.
+
+- `config.json`: 등록된 기기. 토큰 원문이 아니라 SHA-256 해시만 들어갑니다.
+- `tls.crt`, `tls.key`: 허브가 처음 실행될 때 직접 만든 TLS 인증서.
+- 복사한 파일: 최대 10분 동안만 보관합니다.
+
+### Docker로 실행
+
+```sh
+git clone https://github.com/hongmono/lite-bridge.git
+cd lite-bridge/hub
+LITEBRIDGE_BIND=100.x.y.z docker compose up -d --build
+docker compose logs hub | head -3     # 주소와 인증서 지문 확인
+```
+
+`LITEBRIDGE_BIND`에는 허브 호스트의 Tailscale IP(`100.x.y.z`)를 넣습니다. 비워 두면 `127.0.0.1`에만 열려 같은 컴퓨터에서만 접속할 수 있습니다. 데이터는 Docker 볼륨 `hub-data`에 남으므로 컨테이너를 다시 만들어도 기기와 인증서가 유지됩니다.
+
+### 바로 실행 (Mac·Linux)
+
+```sh
+cd lite-bridge/hub
+bun run build                       # dist/lite-bridge-hub 단일 실행 파일
+LITEBRIDGE_HOST=100.x.y.z LITEBRIDGE_DATA_DIR=~/.lite-bridge ./dist/lite-bridge-hub serve
+```
+
+다른 플랫폼용 실행 파일은 `bun build src/main.ts --compile --target=bun-linux-x64 --outfile dist/lite-bridge-hub-linux`처럼 만듭니다.
+
+Mac에서 로그인할 때마다 자동으로 띄우려면 [hub/deploy/com.litebridge.hub.plist](hub/deploy/com.litebridge.hub.plist)의 `__BINARY__`, `__HOST__`, `__DATA_DIR__`를 채워 `~/Library/LaunchAgents/`에 넣고 `launchctl load ~/Library/LaunchAgents/com.litebridge.hub.plist`를 실행합니다.
+
+허브가 뜨면 다음처럼 출력합니다.
+
+```
+lite-bridge hub listening on https://100.x.y.z:18420 with 0 device(s)
+certificate fingerprint f0253c09…
+devices join by entering this hub's address in their app
+```
+
+연결 확인은 `curl -k https://100.x.y.z:18420/health`로 합니다. `{"ok":true,"protocol":2}`가 나오면 정상입니다.
+
+### 환경 변수
+
+| 이름 | 기본값 | 설명 |
+| --- | --- | --- |
+| `LITEBRIDGE_HOST` | `127.0.0.1` | 수신 주소. 다른 기기에서 접속하려면 그 인터페이스의 IP나 `0.0.0.0` |
+| `LITEBRIDGE_PORT` | `18420` | 포트 |
+| `LITEBRIDGE_DATA_DIR` | `./data` | `config.json`, 인증서, 임시 파일 위치 |
+| `LITEBRIDGE_ENROLLMENT` | `open` | `closed`이면 앱에서 새 기기를 등록할 수 없고 CLI로만 추가합니다 |
+| `LITEBRIDGE_BIND` | `127.0.0.1` | Docker Compose에서 포트를 열 호스트 IP |
+
+### 보안
+
+- **연결 암호화.** 허브는 HTTPS와 WSS로만 통신합니다. 인증서는 허브가 직접 만들고, 앱은 처음 등록할 때 본 인증서의 지문을 저장해 두었다가 그 인증서가 아니면 연결하지 않습니다. 앱 설정의 "인증서 지문"이 허브 로그의 지문 앞부분과 같은지 한 번 확인해 두면 좋습니다.
+- **허브는 내용을 봅니다.** 암호화는 기기와 허브 사이 구간입니다. 허브는 클립보드 내용을 평문으로 중계하므로 믿을 수 있는 컴퓨터에서 실행하십시오.
+- **Tailscale 안에서만.** 허브는 Tailscale IP에만 여십시오. 허브 주소를 아는 기기는 누구나 등록할 수 있기 때문입니다. 새 기기가 등록되면 이미 연결된 모든 기기에 알림이 뜨고, 모르는 기기는 설정의 기기 목록에서 바로 삭제할 수 있습니다. 등록을 아예 막으려면 `LITEBRIDGE_ENROLLMENT=closed`로 실행합니다.
+- 클라우드 VM에 띄운다면 방화벽에서 18420 포트의 공인 인터페이스 접근을 막으십시오.
+
+### 기기 관리 (선택)
+
+보통은 앱 설정 화면에서 기기 목록을 보고 이름을 바꾸거나 삭제합니다. 허브에서 직접 관리할 수도 있습니다.
+
+```sh
+docker compose exec hub bun src/main.ts device list
+docker compose exec hub bun src/main.ts device remove galaxy-z-fold8
+```
+
+삭제한 기기는 바로 연결이 끊기고 "이 기기는 허브에서 삭제되었습니다"라고 표시합니다. 다시 쓰려면 그 기기에서 **다시 등록**을 누릅니다.
+
+## 2. Mac 앱
+
+1. [Releases](https://github.com/hongmono/lite-bridge/releases/latest)에서 `LiteBridge-<버전>.dmg`를 받아 엽니다.
+2. LiteBridge를 **Applications** 폴더로 끌어 놓고 실행합니다. Apple 공증을 받은 앱이라 경고 없이 열립니다.
+3. 설정 창에 허브 주소(`100.x.y.z` 또는 `hub.tailnet.ts.net`)를 넣고 **연결**을 누릅니다. 포트를 생략하면 18420입니다. 기기 이름은 Mac 이름이 기본값입니다.
+4. 알림 허용을 물으면 **허용**합니다. 받은 클립보드, 인증번호, 새 기기 등록을 배너로 알려 줍니다.
+
+메뉴 막대 아이콘에서 연결 상태를 보고, **설정…**에서 다음을 바꿉니다.
+
+| 항목 | 내용 |
+| --- | --- |
+| 허브 | 주소, 연결 상태, 이 Mac의 이름, 인증서 지문, 연결 해제 |
+| 허브에 등록된 기기 | 다른 기기의 온라인 여부와 삭제 버튼 |
+| 기능 | 텍스트 공유, 이미지·파일 공유, 인증번호 받기, 받았을 때 알림. 끄면 보내기와 받기를 둘 다 멈춥니다 |
+| 권한과 시작 | 알림 권한 상태, 로그인할 때 자동 실행(기본 켜짐) |
+
+알아 둘 점은 다음과 같습니다.
+
+- **자동 실행.** 처음 실행할 때 로그인 항목에 스스로 등록합니다. 재부팅하면 자동으로 켜지고 허브에 다시 붙습니다. macOS가 승인을 요구하면 설정 창의 **로그인 항목 열기**를 누릅니다.
+- **권한.** 클립보드 공유에는 알림 외에 따로 필요한 권한이 없습니다.
+- **보내지 않는 것.** 1Password, 암호 앱, Bitwarden, KeePassXC가 앞에 있을 때 복사한 내용과 `org.nspasteboard.ConcealedType` 표시가 있는 내용은 보내지 않습니다.
+- **스크립트로 등록.** `/Applications/LiteBridge.app/Contents/MacOS/LiteBridge --enroll 100.x.y.z "MacBook Pro"`
+
+## 3. Android 앱
+
+1. 휴대폰에서 [Releases](https://github.com/hongmono/lite-bridge/releases/latest)의 `LiteBridge-<버전>.apk`를 받아 엽니다. "출처를 알 수 없는 앱 설치"를 허용하라고 하면 허용합니다.
+2. LiteBridge를 열고 허브 주소를 넣은 뒤 **연결**을 누릅니다. 위쪽 상태가 "연결됨: MacBook Pro"처럼 바뀌면 됩니다.
+3. 아래 **준비 상태**에서 "설정" 버튼이 있는 항목을 위에서부터 하나씩 누릅니다. 버튼이 필요한 설정 화면으로 바로 보내 줍니다.
+
+| 항목 | 하는 일 | 켜는 방법 |
+| --- | --- | --- |
+| 알림 표시 | 연결 상태와 받은 항목 알림 | "설정" → 허용. 두 번 거절했다면 앱 알림 설정 화면이 열립니다 |
+| 알림 접근 | 문자·앱 알림에서 인증번호 찾기 | "설정" → LiteBridge 허용. "제한된 설정"이라며 막히면 **앱 정보 열기** → ⋮ → **제한된 설정 허용** 후 다시 "설정". Shizuku가 켜져 있으면 버튼 한 번으로 켜집니다 |
+| 가려진 인증번호 읽기 | Android 15부터 가려지는 인증번호 알림 읽기 | Shizuku를 켠 뒤 "설정" 한 번 |
+| 복사하면 바로 보내기 | 휴대폰에서 복사만 해도 보내기 | 아래 Shizuku 설정 |
+| 배터리 제한 없음 | 백그라운드 연결 유지 | "설정" → 허용. Galaxy는 설정 → 배터리 → 백그라운드 사용 제한에서 "절전 안 함"에도 넣습니다 |
+
+**기능** 카드에서 텍스트, 이미지·파일, 인증번호, 받았을 때 알림을 하나씩 끌 수 있습니다. **허브에 등록된 기기**에서 다른 기기를 보고 삭제합니다.
+
+휴대폰을 재부팅하면 LiteBridge는 자동으로 다시 연결됩니다. 다시 해야 하는 일은 Shizuku 시작 하나이고, 필요하면 **Shizuku를 다시 시작하세요** 알림이 뜹니다.
+
+### Shizuku (선택)
+
+Android는 화면 앞에 있는 앱과 키보드에게만 클립보드를 읽게 합니다. 그래서 휴대폰에서 복사한 것을 바로 보내려면 Shizuku가 필요합니다. LiteBridge는 Shizuku로 셸 권한의 작은 감시 프로세스를 띄워 복사를 감지합니다. Android 15의 가려진 인증번호 권한도 셸 권한이 있어야 켜집니다. Shizuku가 없어도 공유 메뉴, 빠른 설정 타일, 문자 인증번호(가려지지 않은 것)는 동작합니다.
+
+1. [Shizuku](https://shizuku.rikka.app)를 설치합니다.
+2. Shizuku 앱에서 **무선 디버깅으로 시작**을 따라 서비스를 시작합니다. 컴퓨터 없이 휴대폰만으로 됩니다.
+3. LiteBridge의 **복사하면 바로 보내기**에서 "설정"을 눌러 Shizuku 권한을 **항상 허용**합니다.
+4. **가려진 인증번호 읽기**의 "설정"을 누릅니다. 알림 접근도 함께 켜집니다.
+
+## 사용법
+
+| 하고 싶은 일 | 방법 |
+| --- | --- |
+| Mac → 휴대폰 텍스트·이미지 | Mac에서 복사하면 휴대폰 클립보드에 들어갑니다 |
+| Mac → 휴대폰 파일 | Finder에서 파일을 복사하면 휴대폰 `다운로드/LiteBridge`에 저장되고 알림이 뜹니다. 여러 개나 폴더는 zip 하나로 갑니다 |
+| 휴대폰 → Mac 텍스트·이미지 | Shizuku를 켜 두면 복사만 하면 됩니다. 아니면 공유 메뉴의 **Mac으로 보내기**나 빠른 설정 타일 **Mac으로 클립보드**를 씁니다 |
+| 휴대폰 → Mac 파일 | 공유 메뉴의 **Mac으로 보내기**. 여러 개를 고르면 zip 하나로 갑니다 |
+| 인증번호 | 휴대폰에 문자나 알림이 오면 Mac 클립보드에 들어가고 알림이 뜹니다 |
+
+한 번에 보낼 수 있는 파일 크기는 50MB, 텍스트는 256KB입니다. 받은 내용은 다시 보내지 않으므로 기기끼리 같은 내용이 계속 오가는 일은 없습니다.
+
+## 문제 해결
+
+| 증상 | 확인할 것 |
+| --- | --- |
+| 연결 버튼에서 "허브에 연결하지 못했습니다" | Tailscale이 켜져 있는지, 그 기기에서 `curl -k https://주소:18420/health`가 되는지 확인합니다 |
+| 앱이 "재연결 대기"에 머묾 | 위와 같습니다. 허브가 꺼져 있으면 켜질 때 자동으로 다시 붙습니다 |
+| "이 기기는 허브에서 삭제되었습니다" | 다른 기기나 허브 CLI에서 삭제한 경우입니다. 본인이 한 일이면 **다시 등록**을 누릅니다 |
+| "허브 인증서가 등록할 때와 다릅니다" | 허브의 데이터 디렉터리(`tls.crt`)가 바뀐 경우입니다. 허브를 새로 설치했다면 **다시 등록**을 누릅니다. 아니라면 다른 서버가 허브 주소를 가로챈 것일 수 있으니 확인하십시오 |
+| "업데이트가 필요합니다" | 허브와 앱의 프로토콜 버전이 다릅니다. 허브와 앱을 모두 최신으로 올립니다 |
+| 휴대폰에서 복사해도 안 감 | 준비 상태의 **복사하면 바로 보내기**가 "켜짐"인지 봅니다. 재부팅했다면 Shizuku 서비스를 다시 시작합니다. 화면이 잠긴 동안에는 클립보드를 읽을 수 없습니다 |
+| Shizuku가 "실행 안 됨"으로만 보임 | Shizuku 서비스가 켜져 있는데도 그렇다면 LiteBridge를 강제 종료한 뒤 다시 엽니다 |
+| 인증번호가 안 옴 | **알림 접근**과 **가려진 인증번호 읽기**가 둘 다 "켜짐"인지 봅니다. 기능 카드의 **인증번호 보내기**(휴대폰)와 **휴대폰 인증번호 받기**(Mac)도 확인합니다 |
+| Mac에서 알림이 안 뜸 | 설정 창의 **알림 설정 열기**로 LiteBridge 알림을 허용하고, **받았을 때 알림 보기**가 켜졌는지 봅니다 |
+| 한참 뒤 연결이 끊김 | **배터리 제한 없음**을 켜고, Galaxy의 절전 예외 목록에 LiteBridge를 넣습니다 |
+
+연결은 60초마다 ping을 보냅니다. 끊기면 1, 2, 4, 8, 15초 간격으로 다시 붙고, 네트워크가 바뀌면 바로 다시 붙습니다. 끊긴 동안 생긴 인증번호는 60초 안에 다시 연결되면 보내고, 그보다 늦으면 버립니다.
+
+## 진행 상태
+
+| 단계 | 내용 | 상태 |
+| --- | --- | --- |
+| Phase 1 | 허브, 기기별 토큰, 텍스트 클립보드, 인증번호 | 완료 |
+| Phase 2 | Shizuku 백그라운드 클립보드, 파일·이미지 | 완료 |
+| v0.2 | TLS와 인증서 고정, 자동 기기 등록, 기기 목록, 기능 켜고 끄기, 설치 파일 배포 | 완료 |
+| Phase 3 | Mac 키보드·마우스로 휴대폰 조작 | 예정 |
+| Phase 4 | 안정화, 단축키 설정 | 예정 |
+
+## 개발
+
+메시지 형식은 [docs/protocol.md](docs/protocol.md)에 있습니다.
+
+| 위치 | 검증 명령 |
+| --- | --- |
+| `hub/` | `bun test`. 입력 채널 지연은 `bun bench/latency.ts` |
+| `mac-agent/` | `swift run CoreChecks` (Command Line Tools만으로 도는 실행형 검사) |
+| `android-agent/` | `./gradlew :app:testDebugUnitTest` (인증번호 추출 규칙) |
+
+배포 파일은 다음 스크립트로 만듭니다.
+
+| 파일 | 명령 | 필요한 것 |
+| --- | --- | --- |
+| Mac DMG | `mac-agent/scripts/build-dmg.sh` | Developer ID 인증서, 공증용 `notarytool` 키체인 프로필(`LITEBRIDGE_NOTARY_PROFILE`, 기본 `litebridge-notary`) |
+| Android APK | `android-agent/scripts/build-release.sh` | 저장소 밖 서명 키(`LITEBRIDGE_KEYSTORE`)와 Keychain의 비밀번호 |
+
+개발용 Mac 앱은 `LITEBRIDGE_DEV=1 mac-agent/scripts/build-app.sh`로 만듭니다. 번들 ID와 Keychain 항목이 따로라서 쓰고 있는 앱을 건드리지 않습니다.
+
+인증번호 추출은 인증 키워드와 4~8자리 숫자가 숫자 아닌 글자 40자 안에 함께 있을 때만 잡습니다. 날짜, 전화번호, 금액, 시각은 먼저 가린 뒤 찾습니다.
+
+토큰, `config.json`, 인증서, 서명 키는 커밋하지 않습니다(`.gitignore`).
+
+## 라이선스
+
+[MIT](LICENSE)

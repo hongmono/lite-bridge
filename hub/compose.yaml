@@ -1,0 +1,12 @@
+services:
+  hub:
+    build: .
+    restart: unless-stopped
+    # Publish only on a private address such as the host's Tailscale IP.
+    ports:
+      - "${LITEBRIDGE_BIND:-127.0.0.1}:18420:18420"
+    volumes:
+      - hub-data:/data
+
+volumes:
+  hub-data:

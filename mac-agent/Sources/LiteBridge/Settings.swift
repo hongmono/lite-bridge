@@ -1,0 +1,71 @@
+import Foundation
+import LiteBridgeCore
+import Security
+
+/// Everything needed to reach this device's hub. Written once at enrollment, as one Keychain item.
+struct HubLink: Codable, Equatable {
+    let address: HubAddress
+    let fingerprint: String
+    let deviceID: String
+    let token: String
+}
+
+/// What the user can switch off in settings. Each switch covers both directions.
+struct Features: Codable, Equatable {
+    var text = true
+    var files = true
+    var otp = true
+    var notifications = true
+}
+
+@MainActor
+enum Settings {
+    /// Follows the bundle id, so a dev build (com.litebridge.mac.dev) never reads or overwrites the real app's link.
+    private static let keychainService = Bundle.main.bundleIdentifier ?? "com.litebridge.mac"
+    private static let linkAccount = "hub-link"
+    private static let featuresKey = "features"
+    /// v0.1 kept the address here; it still fills in the enrollment form.
+    private static let addressKey = "hubAddress"
+
+    static var link: HubLink? {
+        get { keychainData(linkAccount).flatMap { try? JSONDecoder().decode(HubLink.self, from: $0) } }
+        set {
+            setKeychainData(linkAccount, newValue.map { try! JSONEncoder().encode($0) })
+            setKeychainData("device-token", nil)
+            if let newValue { UserDefaults.standard.set(newValue.address.display, forKey: addressKey) }
+        }
+    }
+
+    static var lastAddress: String? { UserDefaults.standard.string(forKey: addressKey) }
+
+    static var features: Features {
+        get { UserDefaults.standard.data(forKey: featuresKey).flatMap { try? JSONDecoder().decode(Features.self, from: $0) } ?? Features() }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: featuresKey) }
+    }
+
+    private static func keychainData(_ account: String) -> Data? {
+        var query = baseQuery(account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        return item as? Data
+    }
+
+    private static func setKeychainData(_ account: String, _ data: Data?) {
+        SecItemDelete(baseQuery(account) as CFDictionary)
+        guard let data else { return }
+        var attributes = baseQuery(account)
+        attributes[kSecValueData as String] = data
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(attributes as CFDictionary, nil)
+    }
+
+    private static func baseQuery(_ account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+        ]
+    }
+}

@@ -1,0 +1,21 @@
+node_modules/
+dist/
+data/
+.build/
+build/
+.gradle/
+local.properties
+*.apk
+.DS_Store
+.idea/
+*.bun-build
+
+# release artifacts and signing material never go in git
+*.dmg
+*.apk
+*.aab
+*.zip
+*.keystore
+*.jks
+*.p8
+release/

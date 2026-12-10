@@ -71,6 +71,13 @@ class HubLink(
         // close(), not cancel(): cancel() drops frames that send() only queued.
         open?.close(1000, "screen off")
         onState(State.Paused)
+        // Frames queued during a network blip would otherwise wait for the screen to turn on and expire.
+        val now = System.currentTimeMillis()
+        outbox.removeAll { now - it.first > OUTBOX_TTL_MS }
+        if (outbox.isNotEmpty()) {
+            wakeLock?.acquire(DELIVERY_WAKE_MS)
+            connect()
+        }
     }
 
     /** Screen on, unlocked or app opened: connect now, without waiting out a backoff. */
@@ -127,7 +134,9 @@ class HubLink(
         if (!paused) onState(State.Connecting)
         // Only a lasting connection asks for the missed clipboard. A short one sends this phone's
         // newer copy instead, and the hub then drops what waited.
-        val url = if (paused) account.webSocketUrl else "${account.webSocketUrl}?pending=1"
+        // A queued clip of this phone's is newer than anything the hub kept, and sending it drops that.
+        val ownClipQueued = outbox.any { (_, text) -> runCatching { JSONObject(text).optString("type") }.getOrNull() in CLIP_TYPES }
+        val url = if (paused || ownClipQueued) account.webSocketUrl else "${account.webSocketUrl}?pending=1"
         val request = Request.Builder().url(url).header("Authorization", "Bearer ${account.token}").build()
         val pinging = client.newBuilder().pingInterval(if (longKeepalive) LONG_PING_S else SHORT_PING_S, TimeUnit.SECONDS).build()
         lateinit var self: WebSocket
@@ -161,7 +170,7 @@ class HubLink(
                 webSocket.close(1000, null)
                 if (socket !== self) return@post
                 when (code) {
-                    1000 -> if (paused) return@post idle()
+                    1000 -> if (paused) idle() else scheduleRetry("연결 종료 (1000)")
                     4401 -> halt(REMOVED)
                     4000 -> scheduleRetry("다른 연결로 대체되었습니다")
                     else -> scheduleRetry("연결 종료 ($code)")
@@ -233,6 +242,7 @@ class HubLink(
         private const val SHORT_PING_S = 60L
         private const val LONG_PING_S = 270L
         private const val DELIVERY_WAKE_MS = 20_000L
+        private val CLIP_TYPES = setOf("CLIP_TEXT", "CLIP_FILE_OFFER")
         const val REMOVED = "이 기기는 허브에서 삭제되었습니다"
     }
 }

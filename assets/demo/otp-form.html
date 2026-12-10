@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- Neutral pages for the demo GIFs: a sign-in code step and a clipboard card. Open in a browser and record the window. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiteBridge demo</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; gap: 20px; align-items: center; justify-content: center; background: #f4f5f7; font: 16px -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif; color: #1d1d1f; }
+  .card { box-sizing: border-box; width: 380px; padding: 28px; background: #fff; border-radius: 16px; box-shadow: 0 8px 30px rgb(0 0 0 / 0.08); }
+  h1 { margin: 0 0 6px; font-size: 22px; }
+  h2 { margin: 0 0 12px; font-size: 20px; }
+  p { margin: 0 0 20px; color: #6e6e73; }
+  input, textarea { box-sizing: border-box; width: 100%; padding: 12px; border: 1px solid #d2d2d7; border-radius: 10px; font: inherit; }
+  input { font-size: 28px; letter-spacing: 0.3em; text-align: center; }
+  textarea { height: 64px; resize: none; }
+  input:focus, textarea:focus { outline: 2px solid #0a84ff; border-color: transparent; }
+  button { width: 100%; margin-top: 14px; padding: 13px; font-size: 16px; color: #fff; background: #0060c7; border: 0; border-radius: 10px; }
+  .done { color: #1a7f45; font-weight: 600; text-align: center; margin-top: 12px; visibility: hidden; }
+  .copy { margin: 0 0 12px; padding: 12px; background: #f4f5f7; border-radius: 10px; color: #1d1d1f; }
+</style>
+<form class="card" onsubmit="event.preventDefault(); document.querySelector('.done').style.visibility = 'visible'">
+  <h1>Enter the code</h1>
+  <p>We sent a verification code to your phone.</p>
+  <input inputmode="numeric" autocomplete="one-time-code" autofocus placeholder="······">
+  <button>Verify</button>
+  <div class="done">✓ Verified</div>
+</form>
+<div class="card">
+  <h2>Clipboard</h2>
+  <p class="copy">Copied on the Mac, pasted on the phone.</p>
+  <textarea placeholder="Paste from the phone"></textarea>
+</div>
+</html>

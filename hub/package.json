@@ -1,6 +1,7 @@
 {
   "name": "lite-bridge-hub",
   "private": true,
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "start": "bun src/main.ts serve",

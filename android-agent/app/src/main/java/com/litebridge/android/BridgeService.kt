@@ -47,6 +47,10 @@ class BridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        starting = false
+        // Any start (the app, the tile, a share) means the user wants it on.
+        prefs.enabled = true
+        BridgeTile.refresh(this)
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL_STATUS, "연결 상태", NotificationManager.IMPORTANCE_MIN))
         manager.createNotificationChannel(NotificationChannel(CHANNEL_FILES, "파일", NotificationManager.IMPORTANCE_DEFAULT))
@@ -99,12 +103,15 @@ class BridgeService : Service() {
         io.shutdownNow()
         updateTimer.removeCallbacks(checkForUpdate)
         instance = null
+        // The app and the tile show "running" from the instance, so tell them it is gone.
+        statusListener?.invoke(status)
+        BridgeTile.refresh(this)
         super.onDestroy()
     }
 
     private fun restartLink() {
         closeLink()
-        val account = prefs.account ?: return publish(Status("허브 연결이 필요합니다", Status.Tone.PROBLEM))
+        val account = prefs.account ?: return publish(Status("허브 연결이 필요합니다", Status.Tone.PROBLEM, short = "허브 연결 필요"))
         val client = HubTls.client(account).also { client = it }
         files = HubFiles(account, client)
         link = HubLink(account, client, ::onState, ::onFrame, ::onInput).also { it.start() }
@@ -122,12 +129,12 @@ class BridgeService : Service() {
 
     private fun onState(state: HubLink.State) = publish(
         when (state) {
-            HubLink.State.Connecting -> Status("허브에 연결 중…", Status.Tone.PENDING)
+            HubLink.State.Connecting -> Status("허브에 연결 중…", Status.Tone.PENDING, short = "연결 중…")
             is HubLink.State.Connected ->
-                if (state.peers.isEmpty()) Status("허브 연결됨 · 다른 기기 대기 중", Status.Tone.PENDING)
-                else Status("연결됨: ${state.peers.joinToString()}", Status.Tone.OK)
-            is HubLink.State.Waiting -> Status("재연결 대기: ${state.reason}", Status.Tone.PROBLEM)
-            is HubLink.State.Stopped -> Status(state.reason, Status.Tone.PROBLEM, stopped = true)
+                if (state.peers.isEmpty()) Status("허브 연결됨 · 다른 기기 대기 중", Status.Tone.PENDING, short = "기기 대기 중")
+                else Status("연결됨: ${state.peers.joinToString()}", Status.Tone.OK, short = "연결됨")
+            is HubLink.State.Waiting -> Status("재연결 대기: ${state.reason}", Status.Tone.PROBLEM, short = "재연결 대기")
+            is HubLink.State.Stopped -> Status(state.reason, Status.Tone.PROBLEM, stopped = true, short = "확인 필요")
         },
     ).also {
         if (state !is HubLink.State.Connected) {
@@ -357,6 +364,7 @@ class BridgeService : Service() {
     private fun publish(status: Status) {
         Companion.status = status
         statusListener?.invoke(status)
+        BridgeTile.refresh(this)
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, statusNotification(status.text))
     }
 
@@ -392,6 +400,10 @@ class BridgeService : Service() {
 
         private var instance: BridgeService? = null
         val running get() = instance != null
+
+        /** Set between turnOn and the service's onCreate, so the tile does not flicker off. */
+        var starting = false
+            private set
         var status = Status.STOPPED
             private set
         var statusListener: ((Status) -> Unit)? = null
@@ -405,6 +417,22 @@ class BridgeService : Service() {
             val intent = Intent(context, BridgeService::class.java)
             if (reload) intent.action = ACTION_RELOAD
             context.startForegroundService(intent)
+        }
+
+        /** Turns LiteBridge on from the tile or the app. False when Android refused the start. */
+        fun turnOn(context: Context): Boolean {
+            Prefs(context).enabled = true
+            return runCatching { start(context) }
+                .onSuccess { starting = true }
+                .onFailure { Log.w("LiteBridge", "could not start the bridge service", it) }
+                .isSuccess
+        }
+
+        /** Turns LiteBridge off until the user turns it on again. */
+        fun turnOff(context: Context) {
+            Prefs(context).enabled = false
+            stop(context)
+            BridgeTile.refresh(context)
         }
 
         fun stop(context: Context) {
@@ -460,10 +488,11 @@ data class Device(val id: String, val label: String, val platform: String, val o
 }
 
 /** [stopped] means the link gave up for good (removed, outdated, wrong certificate) and needs the user. */
-data class Status(val text: String, val tone: Tone, val stopped: Boolean = false) {
+/** [short] fits the quick settings tile's one-line subtitle. */
+data class Status(val text: String, val tone: Tone, val stopped: Boolean = false, val short: String = text) {
     enum class Tone { OK, PENDING, PROBLEM, OFF }
 
     companion object {
-        val STOPPED = Status("중지됨", Tone.OFF)
+        val STOPPED = Status("중지됨", Tone.OFF, short = "꺼짐")
     }
 }

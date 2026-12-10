@@ -2,7 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-export type Platform = "mac" | "android";
+export const PLATFORMS = ["mac", "windows", "android"] as const;
+export type Platform = (typeof PLATFORMS)[number];
+export const isPlatform = (value: unknown): value is Platform => PLATFORMS.includes(value as Platform);
+const DEFAULT_LABEL: Record<Platform, string> = { mac: "Mac", windows: "PC", android: "Android" };
 
 export type Device = {
   id: string;
@@ -26,7 +29,7 @@ function parseDevice(raw: unknown): Device {
   if (!raw || typeof raw !== "object") throw new ConfigError("device must be an object");
   const d = raw as Record<string, unknown>;
   if (typeof d.id !== "string" || !DEVICE_ID.test(d.id)) throw new ConfigError(`invalid device id: ${String(d.id)}`);
-  if (d.platform !== "mac" && d.platform !== "android") throw new ConfigError(`${d.id}: platform must be mac or android`);
+  if (!isPlatform(d.platform)) throw new ConfigError(`${d.id}: platform must be ${PLATFORMS.join(", ")}`);
   if (typeof d.tokenSha256 !== "string" || !SHA256_HEX.test(d.tokenSha256)) throw new ConfigError(`${d.id}: invalid tokenSha256`);
   const label = typeof d.label === "string" && d.label.trim() ? d.label.trim().slice(0, 80) : d.id;
   const tokenIssuedAt = typeof d.tokenIssuedAt === "string" ? d.tokenIssuedAt : new Date(0).toISOString();
@@ -88,7 +91,7 @@ export class ConfigStore {
 
   /** Registers a device that asked to join, deriving a readable unique id from its label. */
   enroll(label: string, platform: Platform): { device: Device; token: string } {
-    const clean = label.trim().slice(0, 80) || (platform === "mac" ? "Mac" : "Android");
+    const clean = label.trim().slice(0, 80) || DEFAULT_LABEL[platform];
     const base = clean.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || platform;
     const config = this.load();
     const taken = new Set(config.devices.map((d) => d.id));

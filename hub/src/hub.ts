@@ -2,7 +2,7 @@ import type { Server, ServerWebSocket } from "bun";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ConfigError, ConfigStore, hashToken, type Device, type HubConfig } from "./config";
+import { ConfigError, ConfigStore, hashToken, isPlatform, PLATFORMS, type Device, type HubConfig } from "./config";
 import { FileStore } from "./files";
 
 const RELAYED_TYPES = new Set<unknown>(["CLIP_TEXT", "CLIP_FILE_OFFER", "OTP_DETECTED", "CONTROL_MODE"]);
@@ -173,8 +173,8 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
     } catch {
       return new Response("invalid json", { status: 400 });
     }
-    if ((body.platform !== "mac" && body.platform !== "android") || typeof body.label !== "string") {
-      return new Response("label and platform (mac|android) required", { status: 400 });
+    if (!isPlatform(body.platform) || typeof body.label !== "string") {
+      return new Response(`label and platform (${PLATFORMS.join("|")}) required`, { status: 400 });
     }
     const { device, token } = store.enroll(body.label, body.platform);
     log(`enrolled: ${device.id} (${device.platform})`);

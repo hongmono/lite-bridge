@@ -48,9 +48,8 @@ object HubTls {
             .connectTimeout(10, TimeUnit.SECONDS)
     }
 
-    /** One client per account, shared by the WebSocket and file transfers. */
+    /** One client per account, shared by the WebSocket and file transfers. [HubLink] sets the ping interval. */
     fun client(account: HubAccount): OkHttpClient = builder(PinningTrustManager(account.fingerprint))
-        .pingInterval(60, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()

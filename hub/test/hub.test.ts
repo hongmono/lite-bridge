@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigStore } from "../src/config";
-import { CLOSE_REPLACED, CLOSE_REVOKED, startHub } from "../src/hub";
+import { CLOSE_REPLACED, CLOSE_REVOKED, IDLE_TIMEOUT_S, startHub } from "../src/hub";
 import { createSelfSigned, fingerprintOf } from "../src/tls";
 
 let dir: string;
@@ -32,8 +32,8 @@ afterEach(() => {
 
 type Client = { ws: WebSocket; next(): Promise<string | ArrayBuffer>; closed: Promise<number> };
 
-async function connect(token: string): Promise<Client> {
-  const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/v1/ws`, { headers: { Authorization: `Bearer ${token}` } } as never);
+async function connect(token: string, query = ""): Promise<Client> {
+  const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/v1/ws${query}`, { headers: { Authorization: `Bearer ${token}` } } as never);
   ws.binaryType = "arraybuffer";
   open.push(ws);
   const queue: (string | ArrayBuffer)[] = [];
@@ -59,6 +59,12 @@ async function connect(token: string): Promise<Client> {
   return { ws, next, closed };
 }
 
+/** Bun's `.rejects.toThrow` passed here even when the frame arrived, so check the outcome by hand. */
+async function expectNothing(frame: Promise<unknown>) {
+  const outcome = await frame.then((value) => ({ arrived: value }), (error: Error) => ({ error: error.message }));
+  expect(outcome).toEqual({ error: "timed out waiting for a frame" });
+}
+
 async function nextOfType(client: Client, type: string) {
   for (;;) {
     const frame = await client.next();
@@ -82,7 +88,7 @@ test("relays clipboard text to the other device with the sender id, never back t
 
   phone.ws.send(JSON.stringify({ type: "OTP_DETECTED", code: "482910", sourceApp: "sms", ts: 2 }));
   expect((await nextOfType(mac, "OTP_DETECTED")).code).toBe("482910");
-  await expect(nextOfType(phone, "OTP_DETECTED")).rejects.toThrow("timed out");
+  await expectNothing(nextOfType(phone, "OTP_DETECTED"));
 });
 
 test("drops frames whose type is not part of the protocol", async () => {
@@ -101,7 +107,7 @@ test("drops binary input when no control route exists", async () => {
   const phone = await connect(phoneToken);
   await nextOfType(phone, "HELLO");
   mac.ws.send(new Uint8Array([0x01, 0x00, 0x05, 0xff, 0xfb]));
-  await expect(phone.next()).rejects.toThrow("timed out");
+  await expectNothing(phone.next());
 });
 
 test("a second connection from the same device replaces the first", async () => {
@@ -137,6 +143,7 @@ test("serves on a data directory that does not exist yet and picks up the first 
       deviceId: "late",
       peers: [],
       devices: [{ id: "late", label: "late", platform: "mac", online: true }],
+      idleTimeout: IDLE_TIMEOUT_S,
     });
   } finally {
     freshHub.stop();
@@ -386,4 +393,120 @@ test("serves TLS with its own certificate, whose fingerprint clients can pin", a
     secure.stop();
     rmSync(tlsDir, { recursive: true, force: true });
   }
+});
+
+describe("clipboard kept for a phone whose screen is off", () => {
+  const clip = (text: string, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: "CLIP_TEXT", id: text, sha256: "x", text, ts: 1, ...extra });
+
+  /** The phone connects once to say it wants missed clips, then goes offline. */
+  async function phoneThatWentOffline(mac: Client) {
+    const phone = await connect(phoneToken, "?pending=1");
+    await nextOfType(mac, "HELLO");
+    phone.ws.close();
+    await phone.closed;
+    await nextOfType(mac, "HELLO");
+  }
+
+  test("delivers only the latest clip after HELLO when the phone reconnects", async () => {
+    const mac = await connect(macToken);
+    await nextOfType(mac, "HELLO");
+    await phoneThatWentOffline(mac);
+    mac.ws.send(clip("first"));
+    mac.ws.send(clip("second"));
+    await Bun.sleep(50);
+
+    const phone = await connect(phoneToken, "?pending=1");
+    expect(JSON.parse((await phone.next()) as string).type).toBe("HELLO");
+    expect(JSON.parse((await phone.next()) as string)).toMatchObject({ type: "CLIP_TEXT", text: "second", from: "mac" });
+    phone.ws.close();
+    await phone.closed;
+
+    const again = await connect(phoneToken, "?pending=1");
+    await nextOfType(again, "HELLO");
+    await expectNothing(nextOfType(again, "CLIP_TEXT"));
+  });
+
+  test("keeps nothing for a device that never asked, such as a Mac or an older phone build", async () => {
+    const mac = await connect(macToken);
+    await nextOfType(mac, "HELLO");
+    const phone = await connect(phoneToken);
+    await nextOfType(mac, "HELLO");
+    phone.ws.close();
+    await phone.closed;
+    mac.ws.send(clip("lost"));
+    await Bun.sleep(50);
+    const back = await connect(phoneToken, "?pending=1");
+    await nextOfType(back, "HELLO");
+    await expectNothing(nextOfType(back, "CLIP_TEXT"));
+  });
+
+  test("never keeps OTP codes and honours `to`", async () => {
+    const mac = await connect(macToken);
+    await nextOfType(mac, "HELLO");
+    await phoneThatWentOffline(mac);
+    mac.ws.send(JSON.stringify({ type: "OTP_DETECTED", code: "123456", ts: 1 }));
+    mac.ws.send(clip("for mac2 only", { to: "mac2" }));
+    await Bun.sleep(50);
+    const phone = await connect(phoneToken, "?pending=1");
+    await nextOfType(phone, "HELLO");
+    await expectNothing(phone.next());
+  });
+
+  test("the phone's own newer copy replaces what was waiting for it", async () => {
+    const mac = await connect(macToken);
+    await nextOfType(mac, "HELLO");
+    await phoneThatWentOffline(mac);
+    mac.ws.send(clip("from mac"));
+    await Bun.sleep(50);
+    // A short connect-send-close from the phone carries a copy made with the screen off.
+    const phone = await connect(phoneToken);
+    phone.ws.send(clip("from phone"));
+    expect((await nextOfType(mac, "CLIP_TEXT")).text).toBe("from phone");
+    phone.ws.close();
+    await phone.closed;
+    const back = await connect(phoneToken, "?pending=1");
+    await nextOfType(back, "HELLO");
+    await expectNothing(nextOfType(back, "CLIP_TEXT"));
+  });
+
+  test("drops a waiting file offer whose file is gone", async () => {
+    const mac = await connect(macToken);
+    await nextOfType(mac, "HELLO");
+    await phoneThatWentOffline(mac);
+    mac.ws.send(JSON.stringify({ type: "CLIP_FILE_OFFER", id: "11111111-2222-3333-4444-555555555555", sha256: "x", filename: "a.png", mimeType: "image/png", size: 1, ts: 1 }));
+    await Bun.sleep(50);
+    const phone = await connect(phoneToken, "?pending=1");
+    await nextOfType(phone, "HELLO");
+    await expectNothing(nextOfType(phone, "CLIP_FILE_OFFER"));
+  });
+
+  test("delivers a waiting file offer whose file is still on the hub", async () => {
+    const mac = await connect(macToken);
+    await nextOfType(mac, "HELLO");
+    await phoneThatWentOffline(mac);
+    const id = "11111111-2222-3333-4444-555555555555";
+    const upload = await fetch(fileUrl(id), { method: "POST", headers: { Authorization: `Bearer ${macToken}` }, body: "x" });
+    expect(upload.status).toBe(200);
+    mac.ws.send(JSON.stringify({ type: "CLIP_FILE_OFFER", id, sha256: "x", filename: "a.png", mimeType: "image/png", size: 1, ts: 1 }));
+    await Bun.sleep(50);
+    const phone = await connect(phoneToken, "?pending=1");
+    await nextOfType(phone, "HELLO");
+    expect((await nextOfType(phone, "CLIP_FILE_OFFER")).id).toBe(id);
+  });
+
+  test("forgets what waited for a removed device", async () => {
+    const mac = await connect(macToken);
+    await nextOfType(mac, "HELLO");
+    await phoneThatWentOffline(mac);
+    mac.ws.send(clip("secret"));
+    await Bun.sleep(50);
+    store.remove("phone");
+    await Bun.sleep(1200);
+    const token = store.issueToken("phone", "android", "Phone", false);
+    await Bun.sleep(1200);
+    const phone = await connect(token, "?pending=1");
+    await nextOfType(phone, "HELLO");
+    await expectNothing(nextOfType(phone, "CLIP_TEXT"));
+  });
 });

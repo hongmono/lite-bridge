@@ -54,6 +54,10 @@ export class FileStore {
     return new Response(file, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
   }
 
+  has(id: string) {
+    return FILE_ID.test(id) && existsAndFresh(join(this.dir, id));
+  }
+
   sweep(now = Date.now()) {
     for (const name of readdirSync(this.dir)) {
       const path = join(this.dir, name);

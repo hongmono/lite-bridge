@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn parses_hello_with_devices() {
         let frame = Inbound::parse(
-            r#"{"type":"HELLO","protocol":2,"deviceId":"pc","peers":[{"id":"fold","label":"Fold","platform":"android"}],"devices":[{"id":"fold","label":"Fold","platform":"android","online":true}]}"#,
+            r#"{"type":"HELLO","protocol":2,"deviceId":"pc","peers":[{"id":"fold","label":"Fold","platform":"android"}],"devices":[{"id":"fold","label":"Fold","platform":"android","online":true}],"idleTimeout":360}"#,
         );
         let Some(Inbound::Hello {
             protocol,

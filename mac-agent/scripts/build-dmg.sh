@@ -4,7 +4,7 @@
 # opens it without warnings.
 set -euo pipefail
 cd ${0:A:h}/..
-version=${LITEBRIDGE_VERSION:-0.5.2}
+version=${LITEBRIDGE_VERSION:-0.6.0}
 profile=${LITEBRIDGE_NOTARY_PROFILE:-litebridge-notary}
 LITEBRIDGE_DEV= LITEBRIDGE_VERSION=$version scripts/build-app.sh
 

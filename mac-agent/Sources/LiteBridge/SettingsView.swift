@@ -20,32 +20,14 @@ final class SettingsForm {
     /// LITEBRIDGE_PAGE picks the first page, for snapshots of one page.
     var page: SettingsPage =
         SettingsPage(rawValue: ProcessInfo.processInfo.environment["LITEBRIDGE_PAGE"] ?? "") ?? .hub
-    /// Pages behind and ahead of the current one, for the back and forward buttons.
-    var back: [SettingsPage] = []
-    var forward: [SettingsPage] = []
     var search = ""
 
     func go(to next: SettingsPage) {
         guard next != page else { return }
         stopRecording()
-        back.append(page)
-        forward.removeAll()
         page = next
     }
 
-    func goBack() {
-        guard let previous = back.popLast() else { return }
-        stopRecording()
-        forward.append(page)
-        page = previous
-    }
-
-    func goForward() {
-        guard let next = forward.popLast() else { return }
-        stopRecording()
-        back.append(page)
-        page = next
-    }
     @ObservationIgnored private var keyMonitor: Any?
 
     enum KeySetting: Equatable { case languageKey, shortcut, action(PhoneAction) }
@@ -265,34 +247,10 @@ struct SettingsView: View {
     // MARK: Page
 
     private var topBar: some View {
-        ZStack {
-            Text(page.title).font(.system(size: 14, weight: .medium))
-            HStack {
-                HStack(spacing: 0) {
-                    historyButton("chevron.left", help: "뒤로", enabled: !form.back.isEmpty) { form.goBack() }
-                    Rectangle().fill(Palette.line).frame(width: 1, height: 16)
-                    historyButton("chevron.right", help: "앞으로", enabled: !form.forward.isEmpty) { form.goForward() }
-                }
-                .background(Palette.card, in: Capsule())
-                .overlay(Capsule().strokeBorder(Palette.line))
-                Spacer()
-            }
-            .padding(.leading, 16)
-        }
-        .frame(height: 52)
-    }
-
-    private func historyButton(_ symbol: String, help: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 14))
-                .frame(width: 34, height: 34)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(enabled ? .secondary : .quaternary)
-        .disabled(!enabled)
-        .help(help)
+        Text(page.title)
+            .font(.system(size: 14, weight: .medium))
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
     }
 
     @ViewBuilder private var content: some View {

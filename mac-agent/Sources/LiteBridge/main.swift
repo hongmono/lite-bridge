@@ -160,15 +160,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let host = NSHostingController(rootView: SettingsView(bridge: bridge))
-            // Lets the split view put its page title and sidebar into the window's title bar.
-            host.sceneBridgingOptions = .all
-            let window = NSWindow(contentViewController: host)
+            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(bridge: bridge)))
             window.title = "LiteBridge 설정"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            // The page draws its own sidebar and title bar under the window buttons, as System Settings does.
+            // An empty toolbar only makes the title bar as tall as System Settings'.
             window.toolbar = NSToolbar()
             window.toolbarStyle = .unified
-            window.setContentSize(NSSize(width: 760, height: 540))
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.setContentSize(NSSize(width: 780, height: 560))
             window.isReleasedWhenClosed = false
             settingsWindow = window
         }

@@ -26,8 +26,8 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("LiteBridge 설정")
-            .with_inner_size([780.0, 560.0])
-            .with_min_inner_size([680.0, 420.0])
+            .with_inner_size([860.0, 600.0])
+            .with_min_inner_size([760.0, 460.0])
             .with_decorations(false)
             .with_resizable(false)
             .with_visible(visible),

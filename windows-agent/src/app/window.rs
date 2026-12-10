@@ -137,39 +137,38 @@ impl eframe::App for SettingsWindow {
         if m.link.is_none() && self.page.needs_link() {
             self.page = Page::Hub;
         }
-        egui::Panel::left("sidebar")
+        egui::Panel::top("title-bar")
             .resizable(false)
-            .exact_size(210.0)
+            .exact_size(48.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(BG))
+            .show(ui, title_bar);
+        egui::Panel::left("navigation")
+            .resizable(false)
+            .exact_size(250.0)
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(SIDEBAR)
-                    .inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 14 }),
+                    .fill(BG)
+                    .inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 14 }),
             )
             .show(ui, |ui| self.sidebar(ui, &m));
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(CONTENT))
+            .frame(egui::Frame::new().fill(BG))
             .show(ui, |ui| {
-                let bar = title_strip(ui, 46.0);
-                ui.painter().text(
-                    bar.center(),
-                    egui::Align2::CENTER_CENTER,
-                    self.page.title(),
-                    egui::FontId::proportional(15.0),
-                    TEXT,
-                );
-                window_buttons(ui, bar);
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
-                            left: 24,
-                            right: 24,
-                            top: 4,
+                            left: 16,
+                            right: 32,
+                            top: 0,
                             bottom: 24,
                         })
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            ui.label(RichText::new(self.page.title()).size(28.0).strong().color(TEXT));
+                            ui.add_space(18.0);
                             match self.page {
                                 Page::Hub => self.hub_page(ui, &m),
                                 Page::Devices => self.devices_page(ui, &m),
@@ -202,33 +201,68 @@ fn title_strip(ui: &mut egui::Ui, height: f32) -> Rect {
     rect
 }
 
-/// Minimize and close at the bar's right end, drawn the way Windows draws them.
-fn window_buttons(ui: &mut egui::Ui, bar: Rect) {
+/// The Windows 11 title bar: app icon and name on the left, caption buttons on the right.
+fn title_bar(ui: &mut egui::Ui) {
+    let bar = title_strip(ui, 48.0);
+    let painter = ui.painter();
+    let icon = Rect::from_center_size(pos2(bar.left() + 26.0, bar.center().y), Vec2::splat(20.0));
+    painter.rect_filled(icon, 4.0, ACCENT);
+    Page::Hub.draw_glyph(painter, icon.shrink(1.0), Color32::WHITE);
+    painter.text(
+        pos2(icon.right() + 12.0, bar.center().y),
+        egui::Align2::LEFT_CENTER,
+        "LiteBridge 설정",
+        egui::FontId::proportional(12.0),
+        TEXT,
+    );
+    caption_buttons(ui, bar);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Caption {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Minimize, maximize (greyed: the window has a fixed size) and close, as Windows draws them.
+fn caption_buttons(ui: &mut egui::Ui, bar: Rect) {
     let size = vec2(46.0, 32.0);
     let close = Rect::from_min_size(pos2(bar.right() - size.x, bar.top()), size);
-    let minimize = close.translate(vec2(-size.x, 0.0));
-    for (rect, is_close) in [(minimize, false), (close, true)] {
-        let response = ui
-            .interact(rect, ui.scope_id().with(("window-button", is_close)), egui::Sense::click())
-            .on_hover_text(if is_close { "닫기" } else { "최소화" });
+    for (i, kind) in [Caption::Close, Caption::Maximize, Caption::Minimize].into_iter().enumerate() {
+        let rect = close.translate(vec2(-size.x * i as f32, 0.0));
+        let sense = if kind == Caption::Maximize { egui::Sense::hover() } else { egui::Sense::click() };
+        let response = ui.interact(rect, ui.scope_id().with(("caption", i)), sense);
         let painter = ui.painter();
-        let fg = if response.hovered() {
-            let fill = if is_close { Color32::from_rgb(0xc4, 0x2b, 0x1c) } else { SELECTED };
-            painter.rect_filled(rect, 0.0, fill);
-            if is_close { Color32::WHITE } else { TEXT }
-        } else {
-            TEXT
+        let fg = match kind {
+            Caption::Maximize => Color32::from_rgb(0xb8, 0xb8, 0xb8),
+            Caption::Close if response.hovered() => {
+                painter.rect_filled(rect, 0.0, Color32::from_rgb(0xc4, 0x2b, 0x1c));
+                Color32::WHITE
+            }
+            _ => {
+                if response.hovered() {
+                    painter.rect_filled(rect, 0.0, HOVER);
+                }
+                TEXT
+            }
         };
         let c = rect.center();
         let stroke = Stroke::new(1.0, fg);
-        if is_close {
-            painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
-            painter.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
-        } else {
-            painter.hline((c.x - 5.0)..=(c.x + 5.0), c.y, stroke);
+        match kind {
+            Caption::Minimize => {
+                painter.hline((c.x - 5.0)..=(c.x + 5.0), c.y, stroke);
+            }
+            Caption::Maximize => {
+                painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(10.0)), 1.5, stroke, egui::StrokeKind::Inside);
+            }
+            Caption::Close => {
+                painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
+                painter.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
+            }
         }
         if response.clicked() {
-            ui.ctx().send_viewport_cmd(if is_close {
+            ui.ctx().send_viewport_cmd(if kind == Caption::Close {
                 egui::ViewportCommand::Close
             } else {
                 egui::ViewportCommand::Minimized(true)
@@ -237,13 +271,14 @@ fn window_buttons(ui: &mut egui::Ui, bar: Rect) {
     }
 }
 
-const SIDEBAR: Color32 = Color32::from_rgb(0xee, 0xee, 0xf1);
-const CONTENT: Color32 = Color32::from_rgb(0xf8, 0xf8, 0xfa);
-const LINE: Color32 = Color32::from_rgb(0xe5, 0xe5, 0xea);
-const SELECTED: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xe2);
-const TEXT: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1f);
-const WEAK: Color32 = Color32::from_rgb(0x86, 0x86, 0x8b);
-const ACCENT: Color32 = Color32::from_rgb(0x0a, 0x64, 0xd6);
+const BG: Color32 = Color32::from_rgb(0xf3, 0xf3, 0xf3);
+const CARD: Color32 = Color32::from_rgb(0xfb, 0xfb, 0xfb);
+const LINE: Color32 = Color32::from_rgb(0xe5, 0xe5, 0xe5);
+const SELECTED: Color32 = Color32::from_rgb(0xea, 0xea, 0xea);
+const HOVER: Color32 = Color32::from_rgb(0xed, 0xed, 0xed);
+const TEXT: Color32 = Color32::from_rgb(0x1b, 0x1b, 0x1b);
+const WEAK: Color32 = Color32::from_rgb(0x60, 0x60, 0x60);
+const ACCENT: Color32 = Color32::from_rgb(0x00, 0x5f, 0xb8);
 const GREEN: Color32 = Color32::from_rgb(0x34, 0xa8, 0x53);
 const RED: Color32 = Color32::from_rgb(0xd0, 0x45, 0x3a);
 const AMBER: Color32 = Color32::from_rgb(0xe0, 0xa0, 0x20);
@@ -286,25 +321,14 @@ impl Page {
         }
     }
 
-    fn color(self) -> Color32 {
-        match self {
-            Page::Hub => Color32::from_rgb(0x34, 0x78, 0xf6),
-            Page::Devices => Color32::from_rgb(0x30, 0xb0, 0xc7),
-            Page::Sharing => Color32::from_rgb(0x34, 0xc7, 0x59),
-            Page::Control => Color32::from_rgb(0xff, 0x95, 0x00),
-            Page::Shortcuts => Color32::from_rgb(0xaf, 0x52, 0xde),
-            Page::App => Color32::from_rgb(0x8e, 0x8e, 0x93),
-        }
-    }
-
     fn needs_link(self) -> bool {
         !matches!(self, Page::Hub | Page::App)
     }
 
-    /// A small white line drawing in the page's colored square.
+    /// A small line icon, like the Fluent icons in the Windows Settings navigation.
     fn draw_glyph(self, painter: &egui::Painter, square: Rect, color: Color32) {
         let c = square.center();
-        let stroke = Stroke::new(1.6, color);
+        let stroke = Stroke::new(1.3, color);
         let at = |x: f32, y: f32| c + vec2(x, y);
         let outline = |rect: Rect, radius: f32| {
             painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Middle);
@@ -322,17 +346,12 @@ impl Page {
             }
             Page::Sharing => {
                 outline(Rect::from_center_size(at(-2.0, -2.0), vec2(8.0, 10.0)), 1.5);
-                painter.rect_filled(
-                    Rect::from_center_size(at(2.0, 2.0), vec2(8.0, 10.0)),
-                    1.5,
-                    color,
-                );
+                outline(Rect::from_center_size(at(2.0, 2.0), vec2(8.0, 10.0)), 1.5);
             }
             Page::Control => {
-                painter.add(egui::Shape::convex_polygon(
-                    vec![at(-4.0, -7.0), at(-4.0, 6.0), at(5.0, 1.5)],
-                    color,
-                    Stroke::NONE,
+                painter.add(egui::Shape::closed_line(
+                    vec![at(-4.0, -7.0), at(-4.0, 6.0), at(-0.8, 3.0), at(1.8, 7.5), at(3.4, 6.7), at(0.9, 2.3), at(5.0, 2.0)],
+                    stroke,
                 ));
             }
             Page::Shortcuts => {
@@ -350,7 +369,7 @@ impl Page {
     }
 }
 
-/// A light, rounded look in the spirit of the system settings apps.
+/// The Windows 11 light look: Mica grey, small radii, outlined buttons, the default blue accent.
 fn install_style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Light);
     ctx.style_mut_of(egui::Theme::Light, |style| {
@@ -358,32 +377,34 @@ fn install_style(ctx: &egui::Context) {
         style.text_styles = [
             (TextStyle::Heading, FontId::proportional(20.0)),
             (TextStyle::Body, FontId::proportional(14.0)),
-            (TextStyle::Button, FontId::proportional(13.5)),
+            (TextStyle::Button, FontId::proportional(14.0)),
             (TextStyle::Small, FontId::proportional(12.0)),
             (TextStyle::Monospace, FontId::monospace(13.0)),
         ]
         .into();
         style.spacing.item_spacing = vec2(8.0, 6.0);
-        style.spacing.button_padding = vec2(12.0, 4.0);
-        style.spacing.interact_size.y = 26.0;
+        style.spacing.button_padding = vec2(11.0, 5.0);
+        style.spacing.interact_size.y = 32.0;
         let v = &mut style.visuals;
-        v.panel_fill = CONTENT;
-        v.window_fill = Color32::WHITE;
-        v.extreme_bg_color = Color32::from_rgb(0xf1, 0xf1, 0xf4);
-        v.selection.bg_fill = ACCENT.gamma_multiply(0.35);
+        v.panel_fill = BG;
+        v.window_fill = CARD;
+        v.window_corner_radius = 8.into();
+        v.menu_corner_radius = 8.into();
+        v.extreme_bg_color = Color32::WHITE;
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.3);
         v.selection.stroke = Stroke::new(1.0, ACCENT);
         v.widgets.noninteractive.fg_stroke.color = TEXT;
         v.widgets.noninteractive.bg_stroke.color = LINE;
         for (widget, fill) in [
-            (&mut v.widgets.inactive, Color32::from_rgb(0xe9, 0xe9, 0xed)),
-            (&mut v.widgets.hovered, Color32::from_rgb(0xde, 0xde, 0xe3)),
-            (&mut v.widgets.active, Color32::from_rgb(0xd2, 0xd2, 0xd8)),
-            (&mut v.widgets.open, Color32::from_rgb(0xde, 0xde, 0xe3)),
+            (&mut v.widgets.inactive, Color32::from_rgb(0xfd, 0xfd, 0xfd)),
+            (&mut v.widgets.hovered, Color32::from_rgb(0xf6, 0xf6, 0xf6)),
+            (&mut v.widgets.active, Color32::from_rgb(0xf3, 0xf3, 0xf3)),
+            (&mut v.widgets.open, Color32::from_rgb(0xf6, 0xf6, 0xf6)),
         ] {
-            widget.corner_radius = 8.into();
+            widget.corner_radius = 4.into();
             widget.weak_bg_fill = fill;
             widget.bg_fill = fill;
-            widget.bg_stroke = Stroke::NONE;
+            widget.bg_stroke = Stroke::new(1.0, LINE);
             widget.expansion = 0.0;
             widget.fg_stroke.color = TEXT;
         }
@@ -399,35 +420,44 @@ fn state_color(m: &Model) -> Color32 {
     }
 }
 
-/// An iOS-style switch.
+/// The Windows 11 toggle switch with its 켬/끔 label on the left.
 fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 22.0), egui::Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(40.0, 20.0), egui::Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
     let t = ui.ctx().animate_bool(response.id, *on);
-    let off = Color32::from_rgb(0xd5, 0xd5, 0xda);
-    let fill = if *on { ACCENT } else { off };
+    let hover = if response.hovered() { 1.0 } else { 0.0 };
     let painter = ui.painter();
-    painter.rect_filled(rect, 11.0, fill);
-    let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
-    painter.circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
+    let center = pos2(x, rect.center().y);
+    if *on {
+        painter.rect_filled(rect, 10.0, ACCENT);
+        painter.circle_filled(center, 6.0 + hover, Color32::WHITE);
+    } else {
+        painter.rect_filled(rect, 10.0, Color32::from_rgb(0xf6, 0xf6, 0xf6));
+        painter.rect_stroke(rect, 10.0, Stroke::new(1.0, Color32::from_rgb(0x85, 0x85, 0x85)), egui::StrokeKind::Inside);
+        painter.circle_filled(center, 5.0 + hover, Color32::from_rgb(0x5d, 0x5d, 0x5d));
+    }
+    ui.label(RichText::new(if *on { "켬" } else { "끔" }).color(TEXT));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A white rounded card of rows divided by hairlines.
+/// A group of settings cards, stacked with a small gap as in Windows Settings.
 fn card(ui: &mut egui::Ui, body: impl FnOnce(&mut Rows)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        body(&mut Rows { ui, count: 0 });
+    });
+}
+
+fn setting_card() -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::WHITE)
+        .fill(CARD)
         .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(12)
-        .inner_margin(egui::Margin::symmetric(16, 0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            body(&mut Rows { ui, count: 0 });
-        });
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(16, 13))
 }
 
 struct Rows<'a> {
@@ -436,63 +466,68 @@ struct Rows<'a> {
 }
 
 impl Rows<'_> {
-    fn divider(&mut self) {
+    fn gap(&mut self) {
         if self.count > 0 {
-            let x = self.ui.max_rect().x_range();
-            let y = self.ui.cursor().top();
-            self.ui.painter().hline(x, y, Stroke::new(1.0, LINE));
+            self.ui.add_space(4.0);
         }
         self.count += 1;
     }
 
     /// Title (and hint) on the left, the control on the right.
     fn row(&mut self, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
-        self.divider();
-        let ui = &mut *self.ui;
-        let width = ui.available_width();
-        ui.add_space(10.0);
-        // The text decides the row's height; the control is centered on it.
-        let left = ui
-            .scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.set_max_width(width * 0.55);
-                ui.label(RichText::new(title).color(TEXT));
-                if let Some(hint) = hint {
-                    ui.label(RichText::new(hint).small().color(WEAK));
-                }
-            })
-            .response
-            .rect;
-        // At least a control's height, so egui centers rather than top-aligns it.
-        let height = left.height().max(ui.spacing().interact_size.y);
-        let right = Rect::from_x_y_ranges(
-            left.right()..=ui.max_rect().right(),
-            (left.center().y - height / 2.0)..=(left.center().y + height / 2.0),
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(right)
-                .layout(Layout::right_to_left(Align::Center)),
-            control,
-        );
-        ui.add_space(10.0);
+        self.gap();
+        setting_card().show(self.ui, |ui| {
+            ui.set_width(ui.available_width());
+            let width = ui.available_width();
+            // A lone title is shorter than a control: pad above it so the centered control fits.
+            let pad = match hint {
+                Some(_) => 0.0,
+                None => ((ui.spacing().interact_size.y - ui.text_style_height(&egui::TextStyle::Body)) / 2.0).max(0.0),
+            };
+            ui.add_space(pad);
+            // The text decides the card's height; the control is centered on it.
+            let left = ui
+                .scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.set_max_width(width * 0.55);
+                    ui.label(RichText::new(title).color(TEXT));
+                    if let Some(hint) = hint {
+                        ui.label(RichText::new(hint).small().color(WEAK));
+                    }
+                })
+                .response
+                .rect;
+            // At least a control's height, so egui centers rather than top-aligns it.
+            let height = left.height().max(ui.spacing().interact_size.y);
+            let right = Rect::from_x_y_ranges(
+                left.right()..=ui.max_rect().right(),
+                (left.center().y - height / 2.0)..=(left.center().y + height / 2.0),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(right)
+                    .layout(Layout::right_to_left(Align::Center)),
+                control,
+            );
+            // The control's own rect already reaches `pad` below the title.
+        });
     }
 
-    /// A row with its own layout.
+    /// A card with its own layout.
     fn free(&mut self, body: impl FnOnce(&mut egui::Ui)) {
-        self.divider();
-        self.ui.add_space(12.0);
-        self.ui.spacing_mut().item_spacing.y = 6.0;
-        body(self.ui);
-        self.ui.spacing_mut().item_spacing.y = 0.0;
-        self.ui.add_space(12.0);
+        self.gap();
+        setting_card().show(self.ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            body(ui);
+        });
     }
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(20.0);
+    ui.add_space(22.0);
     ui.label(RichText::new(text).strong().color(TEXT));
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
 fn footnote(ui: &mut egui::Ui, text: impl Into<String>) {
@@ -511,21 +546,10 @@ fn problem(ui: &mut egui::Ui, text: impl Into<String>) {
 
 impl SettingsWindow {
     fn sidebar(&mut self, ui: &mut egui::Ui, m: &Model) {
-        let bar = title_strip(ui, 32.0);
-        ui.painter().text(
-            pos2(bar.left() + 8.0, bar.center().y),
-            egui::Align2::LEFT_CENTER,
-            "LiteBridge",
-            egui::FontId::proportional(13.0),
-            WEAK,
-        );
-        ui.add_space(8.0);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for (title, pages) in Page::GROUPS {
-            if let Some(title) = title {
-                ui.add_space(14.0);
-                ui.label(RichText::new(title).small().color(WEAK));
-                ui.add_space(2.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        for (i, (_, pages)) in Page::GROUPS.into_iter().enumerate() {
+            if i > 0 {
+                ui.add_space(10.0);
             }
             for &page in pages {
                 let enabled = !page.needs_link() || m.link.is_some();
@@ -553,28 +577,31 @@ impl SettingsWindow {
         });
     }
 
+    /// A Windows Settings navigation item: line icon, label, accent pill when selected.
     fn sidebar_item(&self, ui: &mut egui::Ui, page: Page, enabled: bool) -> egui::Response {
         let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), sense);
         let painter = ui.painter();
-        if self.page == page {
-            painter.rect_filled(rect, 8.0, SELECTED);
+        let selected = self.page == page;
+        if selected {
+            painter.rect_filled(rect, 4.0, SELECTED);
+            let pill = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 16.0));
+            painter.rect_filled(pill, 1.5, ACCENT);
         } else if enabled && response.hovered() {
-            painter.rect_filled(rect, 8.0, SELECTED.gamma_multiply(0.5));
+            painter.rect_filled(rect, 4.0, HOVER);
         }
-        let fade = if enabled { 1.0 } else { 0.35 };
-        let square = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(24.0));
-        painter.rect_filled(square, 6.0, page.color().gamma_multiply(fade));
-        page.draw_glyph(painter, square, Color32::WHITE);
+        let color = if enabled { TEXT } else { Color32::from_rgb(0xa0, 0xa0, 0xa0) };
+        let icon = Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), Vec2::splat(20.0));
+        page.draw_glyph(painter, icon, color);
         painter.text(
-            Pos2::new(square.right() + 10.0, rect.center().y),
+            Pos2::new(rect.left() + 50.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             page.title(),
             egui::FontId::proportional(14.0),
-            TEXT.gamma_multiply(fade),
+            color,
         );
         if enabled {
-            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+            response
         } else {
             response.on_hover_text("먼저 허브에 연결하세요")
         }

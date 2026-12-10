@@ -17,6 +17,9 @@ final class SettingsForm {
     var removing: DeviceInfo?
     /// Which key setting is waiting for a key press, if any.
     var recording: KeySetting?
+    /// LITEBRIDGE_PAGE picks the first page, for snapshots of one page.
+    var page: SettingsPage? =
+        SettingsPage(rawValue: ProcessInfo.processInfo.environment["LITEBRIDGE_PAGE"] ?? "") ?? .hub
     @ObservationIgnored private var keyMonitor: Any?
 
     enum KeySetting: Equatable { case languageKey, shortcut, action(PhoneAction) }
@@ -69,35 +72,147 @@ final class SettingsForm {
     }
 }
 
+/// One page per sidebar entry, laid out like System Settings.
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case hub, devices, sharing, control, shortcuts, permissions, update
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .hub: "허브"
+        case .devices: "기기"
+        case .sharing: "공유"
+        case .control: "휴대폰 조작"
+        case .shortcuts: "휴대폰 단축키"
+        case .permissions: "권한과 시작"
+        case .update: "업데이트"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .hub: "server.rack"
+        case .devices: "laptopcomputer.and.iphone"
+        case .sharing: "doc.on.clipboard.fill"
+        case .control: "cursorarrow.motionlines"
+        case .shortcuts: "keyboard.fill"
+        case .permissions: "lock.fill"
+        case .update: "arrow.triangle.2.circlepath"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .hub: .blue
+        case .devices: .teal
+        case .sharing: .green
+        case .control: .orange
+        case .shortcuts: .purple
+        case .permissions: .gray
+        case .update: .gray
+        }
+    }
+
+    /// Pages that only make sense once this Mac is on a hub.
+    var needsLink: Bool { [.devices, .sharing, .control, .shortcuts].contains(self) }
+
+    static let groups: [(String?, [SettingsPage])] = [
+        (nil, [.hub, .devices]),
+        ("기능", [.sharing, .control, .shortcuts]),
+        ("앱", [.permissions, .update]),
+    ]
+}
+
 struct SettingsView: View {
     @Bindable var bridge: Bridge
     let form = SettingsForm()
 
+    private var page: SettingsPage {
+        let page = form.page ?? .hub
+        return page.needsLink && bridge.link == nil ? .hub : page
+    }
+
     var body: some View {
-        Form {
-            if let link = bridge.link {
-                HubSection(bridge: bridge, link: link, form: form)
-                DevicesSection(bridge: bridge, form: form)
-                Section("기능") {
-                    Toggle("텍스트 클립보드 공유", isOn: $bridge.features.text)
-                    Toggle("이미지·파일 공유", isOn: $bridge.features.files)
-                    Toggle("휴대폰 인증번호 받기", isOn: $bridge.features.otp)
-                    Toggle("받았을 때 알림 보기", isOn: $bridge.features.notifications)
+        NavigationSplitView {
+            List(selection: Bindable(form).page) {
+                ForEach(SettingsPage.groups, id: \.1) { title, pages in
+                    Section {
+                        ForEach(pages) { sidebarRow($0) }
+                    } header: {
+                        if let title { Text(title) }
+                    }
                 }
-                ControlSection(bridge: bridge, form: form)
-                PhoneShortcutsSection(bridge: bridge, form: form)
-            } else {
-                EnrollSection(bridge: bridge, form: form)
             }
-            PermissionsSection(bridge: bridge)
+            .navigationSplitViewColumnWidth(210)
+            .toolbar(removing: .sidebarToggle)
+        } detail: {
+            Form { content }
+                .formStyle(.grouped)
+                .navigationTitle(page.title)
         }
-        .formStyle(.grouped)
-        .frame(width: 480)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 720, minHeight: 480)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             bridge.refreshPermissions()
         }
         .onAppear { bridge.refreshPermissions() }
+    }
+
+    private func sidebarRow(_ page: SettingsPage) -> some View {
+        let enabled = !page.needsLink || bridge.link != nil
+        return Label {
+            Text(page.title)
+        } icon: {
+            Image(systemName: page.symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(page.color.gradient, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .opacity(enabled ? 1 : 0.4)
+        .selectionDisabled(!enabled)
+        .help(enabled ? "" : "먼저 허브에 연결하세요")
+        .tag(page)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch page {
+        case .hub:
+            if let link = bridge.link {
+                HubSection(bridge: bridge, link: link, form: form)
+            } else {
+                EnrollSection(bridge: bridge, form: form)
+            }
+        case .devices:
+            DevicesSection(bridge: bridge, form: form)
+        case .sharing:
+            Section("공유") {
+                Toggle(isOn: $bridge.features.text) {
+                    Text("텍스트 클립보드")
+                    Text("복사한 글을 다른 기기와 주고받습니다")
+                }
+                Toggle(isOn: $bridge.features.files) {
+                    Text("이미지·파일")
+                    Text("복사한 이미지와 파일을 주고받습니다")
+                }
+                Toggle(isOn: $bridge.features.otp) {
+                    Text("휴대폰 인증번호")
+                    Text("휴대폰에 온 인증번호를 복사하고 60초 뒤 지웁니다")
+                }
+                Toggle(isOn: $bridge.features.notifications) {
+                    Text("받았을 때 알림")
+                    Text("다른 기기에서 받으면 알림으로 알려 줍니다")
+                }
+            }
+        case .control:
+            ControlSection(bridge: bridge, form: form)
+        case .shortcuts:
+            PhoneShortcutsSection(bridge: bridge, form: form)
+        case .permissions:
+            PermissionsSection(bridge: bridge)
+        case .update:
+            UpdateSection(updater: bridge.updater)
+        }
     }
 }
 
@@ -432,7 +547,6 @@ private struct PermissionsSection: View {
                 }
             }
         }
-        UpdateSection(updater: bridge.updater)
     }
 
     private func openNotificationSettings() {

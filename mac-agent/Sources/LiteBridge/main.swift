@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         render(bridge.state)
         bridge.start()
-        if bridge.link == nil { openSettings() }
+        if bridge.link == nil || ProcessInfo.processInfo.environment["LITEBRIDGE_SNAPSHOT"] != nil { openSettings() }
     }
 
     /// Opening the app again (Finder, Launchpad, Spotlight) shows settings, since it has no window otherwise.
@@ -160,9 +160,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(bridge: bridge)))
+            let host = NSHostingController(rootView: SettingsView(bridge: bridge))
+            // Lets the split view put its page title and sidebar into the window's title bar.
+            host.sceneBridgingOptions = .all
+            let window = NSWindow(contentViewController: host)
             window.title = "LiteBridge 설정"
-            window.styleMask = [.titled, .closable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            window.toolbar = NSToolbar()
+            window.toolbarStyle = .unified
+            window.setContentSize(NSSize(width: 760, height: 540))
             window.isReleasedWhenClosed = false
             settingsWindow = window
         }

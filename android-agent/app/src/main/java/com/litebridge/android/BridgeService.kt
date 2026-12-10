@@ -431,6 +431,7 @@ class BridgeService : Service() {
         /** Turns LiteBridge off until the user turns it on again. */
         fun turnOff(context: Context) {
             Prefs(context).enabled = false
+            starting = false
             stop(context)
             BridgeTile.refresh(context)
         }

@@ -663,7 +663,8 @@ impl SettingsWindow {
         };
         card(ui, |rows| {
             rows.row("상태", None, |ui| {
-                ui.label(m.status_text());
+                let status = m.status_text();
+                ui.add(egui::Label::new(&status).truncate()).on_hover_text(&status);
                 ui.label(RichText::new("●").color(state_color(m)));
             });
             rows.row("주소", None, |ui| {
@@ -777,13 +778,13 @@ impl SettingsWindow {
     fn sharing_page(&mut self, ui: &mut egui::Ui, m: &Model) {
         let mut features = m.prefs.features;
         card(ui, |rows| {
-            rows.row("텍스트 공유", Some("복사한 글을 다른 기기로 보냅니다"), |ui| {
+            rows.row("텍스트 공유", Some("복사한 글을 다른 기기와 주고받습니다"), |ui| {
                 toggle(ui, &mut features.text);
             });
-            rows.row("이미지·파일 공유", Some("복사한 이미지와 파일을 보냅니다"), |ui| {
+            rows.row("이미지·파일 공유", Some("복사한 이미지와 파일을 주고받습니다"), |ui| {
                 toggle(ui, &mut features.files);
             });
-            rows.row("휴대폰 인증번호 받기", Some("문자로 온 인증번호를 클립보드에 넣습니다"), |ui| {
+            rows.row("휴대폰 인증번호 받기", Some("휴대폰에 온 인증번호를 복사하고 60초 뒤 지웁니다"), |ui| {
                 toggle(ui, &mut features.otp);
             });
             rows.row("받았을 때 알림 보기", None, |ui| {

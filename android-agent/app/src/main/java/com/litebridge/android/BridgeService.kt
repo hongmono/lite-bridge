@@ -9,11 +9,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.BroadcastReceiver
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import okhttp3.OkHttpClient
@@ -44,6 +47,43 @@ class BridgeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private val power by lazy { getSystemService(PowerManager::class.java) }
+
+    /** One timed lock for the screen-off grace period and for frames sent while paused. */
+    private val linkWake by lazy {
+        power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LiteBridge:link").apply { setReferenceCounted(false) }
+    }
+
+    private val screenTimer = android.os.Handler(android.os.Looper.getMainLooper())
+    private val pauseLink = Runnable {
+        if (controller == null && !power.isInteractive) link?.pause()
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> schedulePause()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> wake()
+            }
+        }
+    }
+
+    /** Screen off: close the socket after a short grace period, unless another device is controlling this phone. */
+    private fun schedulePause() {
+        screenTimer.removeCallbacks(pauseLink)
+        if (controller != null || link == null) return
+        // Handler timers stop in deep sleep; hold the CPU just long enough for the close to run.
+        linkWake.acquire(PAUSE_GRACE_MS + 5_000)
+        screenTimer.postDelayed(pauseLink, PAUSE_GRACE_MS)
+    }
+
+    private fun wake() {
+        // An activity can resume under a dark screen, e.g. after a share from another app finishes.
+        if (!power.isInteractive) return
+        screenTimer.removeCallbacks(pauseLink)
+        link?.resume()
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -59,6 +99,11 @@ class BridgeService : Service() {
         manager.createNotificationChannel(NotificationChannel(CHANNEL_UPDATES, "업데이트", NotificationManager.IMPORTANCE_DEFAULT))
         startForeground(NOTIFICATION_ID, statusNotification("허브에 연결 중…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
+        registerReceiver(screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        })
         shizukuClipboard = ShizukuClipboard(this, ::onCopied, ::onCopiedImage, ::onShizukuState).also { it.start() }
         checkForUpdate.run()
     }
@@ -97,6 +142,9 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        unregisterReceiver(screenReceiver)
+        screenTimer.removeCallbacks(pauseLink)
+        if (linkWake.isHeld) linkWake.release()
         shizukuClipboard?.stop()
         shizukuClipboard = null
         closeLink()
@@ -114,7 +162,8 @@ class BridgeService : Service() {
         val account = prefs.account ?: return publish(Status("허브 연결이 필요합니다", Status.Tone.PROBLEM, short = "허브 연결 필요"))
         val client = HubTls.client(account).also { client = it }
         files = HubFiles(account, client)
-        link = HubLink(account, client, ::onState, ::onFrame, ::onInput).also { it.start() }
+        // Started with the screen off (boot, or Android restarting the service): stay paused until it turns on.
+        link = HubLink(account, client, ::onState, ::onFrame, ::onInput, linkWake).also { it.start(paused = !power.isInteractive) }
     }
 
     private fun closeLink() {
@@ -135,6 +184,7 @@ class BridgeService : Service() {
                 else Status("연결됨: ${state.peers.joinToString()}", Status.Tone.OK, short = "연결됨")
             is HubLink.State.Waiting -> Status("재연결 대기: ${state.reason}", Status.Tone.PROBLEM, short = "재연결 대기")
             is HubLink.State.Stopped -> Status(state.reason, Status.Tone.PROBLEM, stopped = true, short = "확인 필요")
+            HubLink.State.Paused -> Status("화면 꺼짐 · 절전 대기 (화면을 켜면 다시 연결)", Status.Tone.OK, short = "절전 대기")
         },
     ).also {
         if (state !is HubLink.State.Connected) {
@@ -213,6 +263,8 @@ class BridgeService : Service() {
         udpMoves = null
         shizukuClipboard?.endInput()
         getSystemService(NotificationManager::class.java).cancel(CONTROL_ID)
+        // The screen went off while controlled; pause now that nothing needs the socket.
+        if (!power.isInteractive) schedulePause()
     }
 
     private var warnedNoShizuku = false
@@ -395,6 +447,7 @@ class BridgeService : Service() {
         private var nextFileNotification = 100
         private const val NOTIFICATION_ID = 1
         private const val ACTION_RELOAD = "com.litebridge.android.RELOAD"
+        private const val PAUSE_GRACE_MS = 15_000L
         private const val EXTRA_FRAME = "frame"
         const val MAX_TEXT_BYTES = 256 * 1024
 
@@ -458,6 +511,9 @@ class BridgeService : Service() {
             runCatching { context.startForegroundService(intent) }
                 .onFailure { Log.w("LiteBridge", "could not start the bridge service from the background", it) }
         }
+
+        /** The app came to the front: reconnect now if the link was paused or waiting out a backoff. */
+        fun wake() = instance?.wake()
 
         fun refreshShizuku() = instance?.shizukuClipboard?.refresh()
 

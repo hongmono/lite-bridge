@@ -8,8 +8,16 @@ import { FileStore } from "./files";
 const RELAYED_TYPES = new Set<unknown>(["CLIP_TEXT", "CLIP_FILE_OFFER", "OTP_DETECTED", "CONTROL_MODE"]);
 export const PROTOCOL_VERSION = 2;
 const MAX_TEXT_FRAME = 1024 * 1024;
+/**
+ * Seconds of silence before the hub drops a socket. Phones ping every 270 s once a HELLO tells them
+ * the hub waits this long, so the radio wakes less than once every four minutes.
+ */
+export const IDLE_TIMEOUT_S = 360;
+/** Clipboard frames kept for a phone that is offline; only the latest one per device is kept. */
+const PENDING_TYPES = new Set<unknown>(["CLIP_TEXT", "CLIP_FILE_OFFER"]);
 
-type Session = { device: Device };
+/** `pending`: the device asked for the clipboard it missed while offline (`/v1/ws?pending=1`). */
+type Session = { device: Device; pending: boolean };
 type Socket = ServerWebSocket<Session>;
 
 export const CLOSE_REPLACED = 4000;
@@ -50,11 +58,42 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
     const devices = deviceList();
     for (const socket of sockets.values()) {
       const self = socket.data.device;
-      socket.send(JSON.stringify({ type: "HELLO", protocol: PROTOCOL_VERSION, deviceId: self.id, peers: peersOf(self), devices }));
+      socket.send(JSON.stringify({
+        type: "HELLO", protocol: PROTOCOL_VERSION, deviceId: self.id, peers: peersOf(self), devices, idleTimeout: IDLE_TIMEOUT_S,
+      }));
     }
   };
 
   const sendTo = (id: string, payload: string | Uint8Array) => sockets.get(id)?.send(payload);
+
+  /**
+   * A phone closes its socket while the screen is off. Devices that asked for it get the latest
+   * clipboard frame they missed when they reconnect. In memory only, and never older than a
+   * clipboard file lives, so an offer never points at a deleted file.
+   */
+  const pendingCapable = new Set<string>();
+  const pending = new Map<string, { payload: string; at: number; fileId?: string }>();
+
+  const keepForOffline = (from: Device, frame: Record<string, unknown>, payload: string) => {
+    if (!PENDING_TYPES.has(frame.type)) return;
+    // The sender's own clipboard is now newer than anything waiting for it.
+    pending.delete(from.id);
+    const named = frame.to === undefined ? undefined : typeof frame.to === "string" ? [frame.to] : Array.isArray(frame.to) ? frame.to : [];
+    const fileId = frame.type === "CLIP_FILE_OFFER" && typeof frame.id === "string" ? frame.id : undefined;
+    for (const id of pendingCapable) {
+      if (id === from.id || sockets.has(id) || (named && !named.includes(id))) continue;
+      pending.set(id, { payload, at: Date.now(), ...(fileId ? { fileId } : {}) });
+    }
+  };
+
+  const deliverPending = (socket: Socket) => {
+    const { device } = socket.data;
+    const item = pending.get(device.id);
+    pending.delete(device.id);
+    if (!item || Date.now() - item.at >= FileStore.TTL_MS) return;
+    if (item.fileId !== undefined && !files.has(item.fileId)) return;
+    socket.send(item.payload);
+  };
 
   /** Input routes: controller device id -> the one device it is controlling. */
   const routes = new Map<string, string>();
@@ -156,6 +195,11 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
     config = next;
     byHash = indexByHash(next);
     configStamp = stampOf(store.path);
+    for (const id of pendingCapable) {
+      if (next.devices.some((d) => d.id === id)) continue;
+      pendingCapable.delete(id);
+      pending.delete(id);
+    }
     for (const socket of sockets.values()) {
       const current = byHash.get(socket.data.device.tokenSha256);
       if (!current) socket.close(CLOSE_REVOKED, "token revoked");
@@ -239,12 +283,12 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
         if (request.method === "GET") return files.download(fileId);
         return new Response("method not allowed", { status: 405 });
       }
-      if (server.upgrade(request, { data: { device } })) return undefined;
+      if (server.upgrade(request, { data: { device, pending: url.searchParams.get("pending") === "1" } })) return undefined;
       return new Response("websocket upgrade required", { status: 426 });
     },
     websocket: {
       maxPayloadLength: MAX_TEXT_FRAME,
-      idleTimeout: 150,
+      idleTimeout: IDLE_TIMEOUT_S,
       sendPings: false,
       perMessageDeflate: false,
       open(socket) {
@@ -253,6 +297,11 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
         sockets.set(device.id, socket);
         log(`connected: ${device.id}`);
         announce();
+        // A phone's short send-only connect leaves this off, so a stale clip never lands on top of its newer copy.
+        if (socket.data.pending) {
+          pendingCapable.add(device.id);
+          deliverPending(socket);
+        }
       },
       message(socket, message) {
         const { device } = socket.data;
@@ -272,6 +321,7 @@ export function startHub({ hostname, port, store, tls, openEnrollment = true, lo
         const { to: _to, ...rest } = frame;
         const payload = JSON.stringify({ ...rest, from: device.id });
         for (const id of targets) sendTo(id, payload);
+        keepForOffline(device, frame, payload);
       },
       close(socket, code) {
         const { device } = socket.data;

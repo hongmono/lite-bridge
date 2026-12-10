@@ -79,6 +79,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (prefs.account != null && prefs.enabled && !BridgeService.running) BridgeService.start(this)
+        BridgeService.wake()
         BridgeService.statusListener = { runOnUiThread { render() } }
         BridgeService.devicesListener = { runOnUiThread { render() } }
         ShizukuClipboard.stateListener = { runOnUiThread { render() } }

@@ -79,9 +79,32 @@ the hub deletes them.
 One socket per device. A second connection from the same device replaces the
 first, and the hub closes the old one with code `4000`.
 
-Clients send a WebSocket ping every 60 seconds. The design draft used 10
-seconds, but each ping wakes the phone's radio, so the interval sets most of the
-idle battery cost. The hub closes a socket that is silent for 150 seconds.
+Each ping wakes the phone's radio, so the interval sets most of the idle
+battery cost. The hub closes a socket that is silent for 360 seconds and says so
+in `HELLO` (`idleTimeout`, in seconds). The Android app pings every 270 seconds
+once a `HELLO` carried `idleTimeout` of at least 330, and every 60 seconds
+against an older hub, which closes silent sockets after 150 seconds. The Mac and
+Windows apps ping every 60 seconds.
+
+### Screen off
+
+The Android app closes its socket 15 seconds after the screen turns off, unless
+another device is controlling it, and connects again as soon as the screen turns
+on, the phone unlocks or the app opens. While its screen is off the phone shows
+as offline and cannot be controlled.
+
+A frame the phone sends while its screen is off (an OTP, a share, a copy) opens a
+short socket without `pending`, sends the frame after `HELLO`, and closes it.
+
+A lasting connection opens `/v1/ws?pending=1`. The hub then remembers that this
+device wants the clipboard it misses while offline. For such a device, the hub
+keeps the latest `CLIP_TEXT` or `CLIP_FILE_OFFER` sent to it (honouring `to`)
+while it is offline, and sends it right after `HELLO` on its next `pending=1`
+connection. It keeps one item per device, in memory, for at most 10 minutes (the
+file lifetime), and drops a file offer whose file is gone. It never keeps OTP or
+control frames. It drops the item when the device itself sends a clip, since that
+copy is newer, and when the device is removed. A Mac, a Windows PC or an Android
+build from before this change never sends `pending=1` and gets nothing kept.
 
 Clients reconnect with exponential backoff: 1, 2, 4, 8,
 then 15 seconds.
@@ -98,7 +121,8 @@ ID or an array of IDs) goes only to those devices, and the hub strips `to`.
 ```
 
 `HELLO` comes from the hub only, right after the connection opens and whenever
-the set of connected or registered devices changes. `peers` lists the other
+the set of connected or registered devices changes. Older hubs leave out
+`idleTimeout`. `peers` lists the other
 connected devices. `devices` lists every registered device, the receiver
 included, with its online state:
 
@@ -106,7 +130,8 @@ included, with its online state:
 { "type": "HELLO", "protocol": 2, "deviceId": "macbook",
   "peers": [{ "id": "fold8", "label": "Z Fold8", "platform": "android" }],
   "devices": [{ "id": "macbook", "label": "MacBook Pro", "platform": "mac", "online": true },
-              { "id": "fold8", "label": "Z Fold8", "platform": "android", "online": true }] }
+              { "id": "fold8", "label": "Z Fold8", "platform": "android", "online": true }],
+  "idleTimeout": 360 }
 ```
 
 `DEVICE_JOINED` comes from the hub when a new device enrolls:

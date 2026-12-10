@@ -1,11 +1,11 @@
-import { ConfigError, ConfigStore, type Platform } from "./config";
+import { ConfigError, ConfigStore, isPlatform, PLATFORMS } from "./config";
 import { startHub } from "./hub";
 import { loadOrCreateTls } from "./tls";
 
 const USAGE = `lite-bridge-hub
 
   serve                                   Start the hub (devices join from their app)
-  device add <id> --platform mac|android [--label <label>]
+  device add <id> --platform mac|windows|android [--label <label>]
   device rotate <id>                      Issue a new token, revoking the old one
   device remove <id>
   device list
@@ -47,8 +47,8 @@ function main(argv: string[]) {
 
   if (command === "device" && (sub === "add" || sub === "rotate") && id) {
     const platform = option(argv, "--platform");
-    if (sub === "add" && platform !== "mac" && platform !== "android") throw new ConfigError("--platform must be mac or android");
-    const token = store.issueToken(id, platform as Platform, option(argv, "--label"), sub === "rotate");
+    if (sub === "add" && !isPlatform(platform)) throw new ConfigError(`--platform must be ${PLATFORMS.join(", ")}`);
+    const token = store.issueToken(id, isPlatform(platform) ? platform : "mac", option(argv, "--label"), sub === "rotate");
     console.error(`token for ${id} (shown once, store it in the device's app):`);
     console.log(token);
     return;

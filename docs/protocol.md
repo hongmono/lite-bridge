@@ -1,6 +1,6 @@
 # LiteBridge protocol
 
-LiteBridge connects one Mac and one Android phone through a small hub. The hub
+LiteBridge connects Macs, Windows PCs and Android phones through a small hub. The hub
 runs anywhere both devices can reach: the Mac itself, a home server, or a VM on
 the tailnet. Both apps are clients of the hub. The hub never parses clipboard
 contents or input events. It authenticates devices and relays frames.
@@ -27,7 +27,7 @@ every frame in plaintext, so run it on a machine you trust.
 
 ## Enrollment and authentication
 
-A device joins by sending its name and platform. The hub picks a device ID from
+A device joins by sending its name and platform: `mac`, `windows` or `android`. A hub from before Windows support answers `windows` with `400`. The hub picks a device ID from
 the name, issues a random token, and stores only the token's SHA-256 in
 `config.json`. The user never sees the token.
 

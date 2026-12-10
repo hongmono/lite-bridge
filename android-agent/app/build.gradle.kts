@@ -10,8 +10,8 @@ android {
         applicationId = "com.litebridge.android"
         minSdk = 33
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 6
+        versionName = "0.5.0"
     }
 
     // Release builds sign with the key named by LITEBRIDGE_KEYSTORE (password in LITEBRIDGE_KEYSTORE_PASSWORD).

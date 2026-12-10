@@ -78,7 +78,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (prefs.account != null && !BridgeService.running) BridgeService.start(this)
+        if (prefs.account != null && prefs.enabled && !BridgeService.running) BridgeService.start(this)
         BridgeService.statusListener = { runOnUiThread { render() } }
         BridgeService.devicesListener = { runOnUiThread { render() } }
         ShizukuClipboard.stateListener = { runOnUiThread { render() } }
@@ -112,7 +112,15 @@ class MainActivity : Activity() {
             addView(ui.text(status.text, 17f, bold = true))
         }
         val hubLine = account?.let { "허브 ${it.display}" } ?: "허브 주소를 입력해 연결하세요"
-        content.addView(ui.card(ui.column(6, statusRow, ui.text(hubLine, 13f, p.muted))))
+        val statusViews = mutableListOf<View>(statusRow, ui.text(hubLine, 13f, p.muted))
+        if (account != null) {
+            val on = BridgeService.running
+            statusViews += ui.button(if (on) "LiteBridge 끄기" else "LiteBridge 켜기", filled = !on) {
+                if (on) BridgeService.turnOff(this) else BridgeService.turnOn(this)
+                render()
+            }
+        }
+        content.addView(ui.card(ui.column(6, *statusViews.toTypedArray())))
 
         if (account == null) {
             content.addView(ui.sectionTitle("허브 연결"))
@@ -131,6 +139,7 @@ class MainActivity : Activity() {
         content.addView(ui.sectionTitle("사용법"))
         content.addView(ui.card(
             ui.text("휴대폰 → 다른 기기: Shizuku를 켜 두면 복사만 해도 보냅니다. 없으면 공유 메뉴의 'Mac으로 보내기'나 빠른 설정 타일 'Mac으로 클립보드'를 쓰세요.", 14f, p.muted),
+            ui.text("켜고 끄기: 빠른 설정에 'LiteBridge' 타일을 추가하면 자동 회전처럼 눌러서 켜고 끕니다.", 14f, p.muted),
             ui.text("다른 기기 → 휴대폰: 다른 기기에서 복사하면 바로 휴대폰 클립보드에 들어갑니다.", 14f, p.muted),
         ))
         content.addView(ui.sectionTitle("업데이트"))
@@ -215,7 +224,7 @@ class MainActivity : Activity() {
     private fun deviceRow(device: Device) = LinearLayout(this).apply {
         val p = ui.palette
         gravity = Gravity.CENTER_VERTICAL
-        val kind = if (device.platform == "mac") "Mac" else "휴대폰"
+        val kind = when (device.platform) { "mac" -> "Mac"; "windows" -> "PC"; else -> "휴대폰" }
         addView(ui.column(2, ui.text(device.label, 15f, bold = true), ui.text(kind, 13f, p.muted)),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(ui.dot(if (device.online) p.ok else p.muted))

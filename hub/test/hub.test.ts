@@ -324,8 +324,17 @@ test("a device enrolls with only a label, gets its own token, and the others are
   expect(hello.devices.find((d: { id: string }) => d.id === "phone").online).toBe(false);
 });
 
+test("a Windows PC enrolls and the others see its platform", async () => {
+  const mac = await connect(macToken);
+  await nextOfType(mac, "HELLO");
+  const { status, body } = await enroll(hub.port, "", "windows");
+  expect(status).toBe(200);
+  expect(body.label).toBe("PC");
+  expect((await nextOfType(mac, "DEVICE_JOINED")).device).toEqual({ id: "pc", label: "PC", platform: "windows" });
+});
+
 test("enrollment can be closed and rejects malformed requests", async () => {
-  expect((await enroll(hub.port, "x", "windows")).status).toBe(400);
+  expect((await enroll(hub.port, "x", "linux")).status).toBe(400);
   const closedDir = mkdtempSync(join(tmpdir(), "lite-bridge-closed-"));
   const closed = startHub({ hostname: "127.0.0.1", port: 0, store: ConfigStore.inDataDir(closedDir), openEnrollment: false, log: () => {} });
   try {

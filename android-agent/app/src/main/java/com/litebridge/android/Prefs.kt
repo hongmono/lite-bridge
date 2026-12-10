@@ -59,6 +59,11 @@ class Prefs(context: Context) {
             .putBoolean("feature.notifications", value.notifications)
             .apply()
 
+    /** False after the user turned LiteBridge off (tile or app); nothing starts it again on its own. */
+    var enabled: Boolean
+        get() = prefs.getBoolean("enabled", true)
+        set(value) = prefs.edit().putBoolean("enabled", value).apply()
+
     /** Android only shows the notification permission dialog twice; after that the app settings page is the way. */
     var notificationPermissionAsked: Boolean
         get() = prefs.getBoolean("notificationPermissionAsked", false)

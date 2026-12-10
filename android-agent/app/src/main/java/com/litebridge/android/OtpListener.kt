@@ -13,7 +13,9 @@ class OtpListener : NotificationListenerService() {
     private var lastCodeAt = 0L
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName || sbn.isOngoing || !Prefs(this).features.otp) return
+        val prefs = Prefs(this)
+        // Off means off: a code must not restart the bridge the user turned off.
+        if (sbn.packageName == packageName || sbn.isOngoing || !prefs.enabled || !prefs.features.otp) return
         val notification = sbn.notification
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val extras = notification.extras

@@ -58,8 +58,7 @@ class SendClipboardActivity : Activity() {
 
 class SendClipboardTile : TileService() {
     override fun onClick() {
-        val intent = Intent(this, SendClipboardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivityAndCollapse(android.app.PendingIntent.getActivity(this, 0, intent, android.app.PendingIntent.FLAG_IMMUTABLE))
+        openAndCollapse(Intent(this, SendClipboardActivity::class.java))
     }
 }
 

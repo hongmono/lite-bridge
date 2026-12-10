@@ -47,7 +47,7 @@ check(InboundFrame.parse(Data(#"{"type":"CLIP_FILE_OFFER","id":"660e8400-e29b-41
 let roundTrip = FileOffer(sha256: "s", filename: "a.pdf", mimeType: "application/pdf", size: 3)
 check(InboundFrame.parse(Data(encodeFileOffer(roundTrip).utf8)) == .fileOffer(roundTrip), "encoded offer round trips")
 
-let hello = #"{"type":"HELLO","protocol":2,"deviceId":"mac","peers":[{"id":"fold8","label":"Fold8","platform":"android"}],"devices":[{"id":"mac","label":"Mac","platform":"mac","online":true},{"id":"fold8","label":"Fold8","platform":"android","online":true}]}"#
+let hello = #"{"type":"HELLO","protocol":2,"deviceId":"mac","peers":[{"id":"fold8","label":"Fold8","platform":"android"}],"devices":[{"id":"mac","label":"Mac","platform":"mac","online":true},{"id":"fold8","label":"Fold8","platform":"android","online":true}],"idleTimeout":360}"#
 if case .hello(let version, let id, let peers, let devices) = InboundFrame.parse(Data(hello.utf8)) {
     check(version == 2 && id == "mac" && peers.count == 1 && devices.count == 2 && devices[1].online, "HELLO carries protocol and devices")
 } else {

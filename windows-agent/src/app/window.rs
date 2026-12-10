@@ -16,9 +16,10 @@ pub struct SettingsWindow {
     address: String,
     name: String,
     rename: Option<String>,
-    /// LITEBRIDGE_SCREENSHOT=<png path>: save the window a few seconds after start, then quit.
-    /// Lets the window be checked on a machine without a screen recorder hooked up to it.
-    screenshot: Option<(String, std::time::Instant)>,
+    show: Arc<dyn Fn() + Send + Sync>,
+    /// LITEBRIDGE_SCREENSHOT=<png path>: shows the window as the tray does, closes it, shows it
+    /// again, saves it as a PNG and quits. Checks the window's life cycle on any machine.
+    screenshot: Option<(String, std::time::Instant, u8)>,
 }
 
 impl SettingsWindow {
@@ -33,12 +34,20 @@ impl SettingsWindow {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         }));
-        let tray = Tray::new(tx.clone(), move || {
+        let show: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.request_repaint();
         });
+        let tray = Tray::new(tx.clone(), {
+            let show = show.clone();
+            move || show()
+        });
+        if tray.is_none() {
+            log::error!("no tray icon; closing the window will minimize it instead");
+            show();
+        }
         let m = shared.snapshot();
         SettingsWindow {
             address: m.prefs.last_address.clone(),
@@ -46,10 +55,11 @@ impl SettingsWindow {
             shared,
             tx,
             tray,
+            show,
             rename: None,
             screenshot: std::env::var("LITEBRIDGE_SCREENSHOT")
                 .ok()
-                .map(|path| (path, std::time::Instant::now())),
+                .map(|path| (path, std::time::Instant::now(), 0)),
         }
     }
 
@@ -89,9 +99,16 @@ impl eframe::App for SettingsWindow {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // Without a tray icon a hidden window could never come back.
+            ctx.send_viewport_cmd(if self.tray.is_some() {
+                egui::ViewportCommand::Visible(false)
+            } else {
+                egui::ViewportCommand::Minimized(true)
+            });
             self.send(Action::CancelRecord);
+            log::info!("settings window closed");
         }
+        self.screenshot_script(ctx);
         let m = self.shared.snapshot();
         if let Some(tray) = &mut self.tray {
             tray.update(&m);
@@ -99,24 +116,6 @@ impl eframe::App for SettingsWindow {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if let Some((path, started)) = &self.screenshot {
-            if started.elapsed() > std::time::Duration::from_secs(3) {
-                let path = path.clone();
-                self.screenshot = None;
-                ui.ctx().request_screenshot(move |image| {
-                    let rgba: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_array()).collect();
-                    let saved = image::RgbaImage::from_raw(
-                        image.resolution()[0] as u32,
-                        image.resolution()[1] as u32,
-                        rgba,
-                    )
-                    .map(|i| i.save(&path));
-                    eprintln!("screenshot {path}: {saved:?}");
-                    std::process::exit(0);
-                });
-            }
-            ui.ctx().request_repaint();
-        }
         let m = self.shared.snapshot();
         egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -155,6 +154,49 @@ fn problem(ui: &mut egui::Ui, text: impl Into<String>) {
 }
 
 impl SettingsWindow {
+    fn screenshot_script(&mut self, ctx: &egui::Context) {
+        let Some((path, started, step)) = &mut self.screenshot else {
+            return;
+        };
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let elapsed = started.elapsed().as_millis();
+        let visible = ctx
+            .input(|i| i.viewport().inner_rect.is_some() && i.viewport().minimized != Some(true));
+        match (*step, elapsed) {
+            (0, 1000..) => {
+                log::info!("script: show from tray");
+                (self.show)();
+                *step = 1;
+            }
+            (1, 2000..) => {
+                log::info!("script: close");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                *step = 2;
+            }
+            (2, 3000..) => {
+                log::info!("script: show again (visible before: {visible})");
+                (self.show)();
+                *step = 3;
+            }
+            (3, 4500..) => {
+                *step = 4;
+                let path = path.clone();
+                ctx.request_screenshot(move |image| {
+                    let rgba: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_array()).collect();
+                    let saved = image::RgbaImage::from_raw(
+                        image.resolution()[0] as u32,
+                        image.resolution()[1] as u32,
+                        rgba,
+                    )
+                    .map(|i| i.save(&path));
+                    log::info!("screenshot {path}: {saved:?}");
+                    std::process::exit(0);
+                });
+            }
+            _ => {}
+        }
+    }
+
     fn hub_section(&mut self, ui: &mut egui::Ui, m: &Model) {
         section(ui, "허브", |ui| {
             let Some(link) = &m.link else {

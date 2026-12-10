@@ -168,32 +168,34 @@ impl Watcher {
         }
     }
 
+    /// Copied files first (only a single image goes, as an image), then text, then image data:
+    /// Office copies text with a picture of it, and the text is what was meant.
     fn capture(&mut self, features: Features) {
-        if features.files {
-            if let Ok(files) = self.clipboard.get().file_list() {
-                // Of copied files only a single image goes, as an image.
-                if let [file] = files.as_slice()
-                    && mime_for(file).starts_with("image/")
-                {
+        if let Ok(files) = self.clipboard.get().file_list() {
+            if let [file] = files.as_slice() {
+                if features.files && mime_for(file).starts_with("image/") {
                     self.prepare_file(file);
                 }
-                return;
             }
+            return;
+        }
+        if let Ok(text) = self.clipboard.get_text() {
+            if features.text
+                && !text.is_empty()
+                && text.len() <= crate::core::frames::MAX_TEXT_BYTES
+            {
+                let sha256 = sha256_hex(text.as_bytes());
+                self.send(Copied::Text { text, sha256 });
+            }
+            return;
+        }
+        if features.files {
             if let Ok(image) = self.clipboard.get_image() {
                 match encode_png(&image) {
                     Ok(path) => self.prepare_file(&path),
                     Err(e) => self.fail(format!("이미지를 보내지 못했습니다: {e}")),
                 }
-                return;
             }
-        }
-        if features.text
-            && let Ok(text) = self.clipboard.get_text()
-            && !text.is_empty()
-            && text.len() <= crate::core::frames::MAX_TEXT_BYTES
-        {
-            let sha256 = sha256_hex(text.as_bytes());
-            self.send(Copied::Text { text, sha256 });
         }
     }
 

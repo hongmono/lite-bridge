@@ -51,6 +51,9 @@ pub struct Session {
     /// must also see them come up, or it is left with a stuck Ctrl or Alt.
     passthrough: HashSet<u16>,
     wheel: (i32, i32),
+    /// Control was handed back while keys were still held. Windows never saw them go down, so
+    /// their repeats and releases stay swallowed until they come up; everything else passes.
+    ended: bool,
 }
 
 impl Session {
@@ -63,11 +66,45 @@ impl Session {
             action_keys: HashSet::new(),
             passthrough: already_down.into_iter().collect(),
             wheel: (0, 0),
+            ended: false,
+        }
+    }
+
+    /// Stop driving the phone. The keyboard hook may come out once `drained` says no key is held;
+    /// the mouse goes back right away.
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    pub fn is_ended(&self) -> bool {
+        self.ended
+    }
+
+    pub fn drained(&self) -> bool {
+        self.ended && self.held_keys.is_empty()
+    }
+
+    fn drain(&mut self, input: RawInput) -> bool {
+        match input {
+            RawInput::Key { vk: code, down, .. } if self.held_keys.contains(&code) => {
+                if !down {
+                    self.held_keys.remove(&code);
+                }
+                true
+            }
+            RawInput::Button {
+                button,
+                down: false,
+            } => self.held_buttons.remove(&button),
+            _ => false,
         }
     }
 
     /// Returns whether to swallow the event, and what to send.
     pub fn handle(&mut self, input: RawInput) -> (bool, Vec<Emit>) {
+        if self.ended {
+            return (self.drain(input), vec![]);
+        }
         let mut out = Vec::new();
         let swallow = match input {
             RawInput::Key {
@@ -90,6 +127,7 @@ impl Session {
                 }
                 // Left and right together hand control back, as in KDE Connect.
                 if self.held_buttons.contains(&1) && self.held_buttons.contains(&2) {
+                    self.ended = true;
                     out.push(Emit::End);
                 } else if (1..=3).contains(&button) {
                     out.push(Emit::Packet(packets::mouse_button(button, down)));
@@ -122,18 +160,26 @@ impl Session {
         down: bool,
         out: &mut Vec<Emit>,
     ) -> bool {
-        if !down && self.passthrough.remove(&code) {
+        // Windows saw these go down before capture began: their repeats and release are its own.
+        if self.passthrough.contains(&code) {
+            if !down {
+                self.passthrough.remove(&code);
+            }
             return false;
         }
-        if down {
-            self.passthrough.remove(&code);
+        // Some 한/영 keys report only the press, so a press is never taken for a repeat.
+        if code == vk::HANGUL {
+            if down {
+                self.switch_language(out);
+            }
+            return true;
         }
         let repeated = down && !self.held_keys.insert(code);
         if !down {
             self.held_keys.remove(&code);
         }
 
-        if code == self.config.language_key || code == vk::HANGUL {
+        if code == self.config.language_key {
             if down && !repeated {
                 self.switch_language(out);
             }
@@ -148,6 +194,7 @@ impl Session {
         }
 
         if down && self.config.toggle.matches(code, self.mods) {
+            self.ended = true;
             out.push(Emit::End);
             return true;
         }
@@ -303,6 +350,46 @@ mod tests {
     }
 
     #[test]
+    fn a_held_toggle_chord_never_leaks_to_either_side() {
+        let mut s = session();
+        assert_eq!(
+            s.handle(key(0x50, 0x19, true)),
+            (false, vec![]),
+            "auto-repeat of the chord at start is Windows'"
+        );
+        s.handle(key(0x50, 0x19, false));
+        s.handle(key(vk::LCONTROL, 0x1D, false));
+        s.handle(key(vk::LMENU, 0x38, false));
+
+        s.handle(key(vk::LCONTROL, 0x1D, true));
+        s.handle(key(vk::LMENU, 0x38, true));
+        assert_eq!(s.handle(key(0x50, 0x19, true)).1, vec![Emit::End]);
+        assert!(!s.drained());
+        assert_eq!(
+            s.handle(key(0x50, 0x19, true)),
+            (true, vec![]),
+            "repeats after the end stay off the PC"
+        );
+        assert_eq!(
+            s.handle(key(0x41, 0x1E, true)),
+            (false, vec![]),
+            "new keys reach the PC"
+        );
+        s.handle(key(0x50, 0x19, false));
+        s.handle(key(vk::LCONTROL, 0x1D, false));
+        assert!(!s.drained());
+        assert_eq!(s.handle(key(vk::LMENU, 0x38, false)), (true, vec![]));
+        assert!(s.drained());
+    }
+
+    #[test]
+    fn hangul_key_switches_on_every_press() {
+        let mut s = session();
+        assert_eq!(s.handle(key(vk::HANGUL, 0x72, true)).1.len(), 3);
+        assert_eq!(s.handle(key(vk::HANGUL, 0x72, true)).1.len(), 3);
+    }
+
+    #[test]
     fn keys_carry_modifiers_and_win_only_with_a_key() {
         let mut s = session();
         let (_, out) = s.handle(key(vk::LWIN, 0x5B, true));
@@ -323,6 +410,9 @@ mod tests {
         );
         assert_eq!(s.handle(key(vk::BACK, 0x0E, false)), (true, vec![]));
         s.handle(key(vk::LWIN, 0x5B, false));
+        for (code, scan) in [(0x50, 0x19), (vk::LCONTROL, 0x1D), (vk::LMENU, 0x38)] {
+            s.handle(key(code, scan, false));
+        }
         s.handle(key(vk::LCONTROL, 0x1D, true));
         s.handle(key(vk::LMENU, 0x38, true));
         assert_eq!(s.handle(key(0x50, 0x19, true)).1, vec![Emit::End]);
@@ -352,6 +442,7 @@ mod tests {
             .1,
             vec![Emit::End]
         );
+        let mut s = session();
         assert!(
             s.handle(RawInput::Wheel {
                 vertical: 60,

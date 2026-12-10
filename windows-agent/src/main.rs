@@ -5,10 +5,11 @@ use litebridge::app::window::SettingsWindow;
 use litebridge::platform;
 use std::sync::{Arc, Mutex};
 
-fn main() -> eframe::Result {
+fn main() {
     if !platform::claim_single_instance() {
-        return Ok(());
+        return;
     }
+    litebridge::app::logging::init();
     let _ = litebridge::net::tls::provider().install_default();
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let _guard = runtime.enter();
@@ -37,9 +38,16 @@ fn main() -> eframe::Result {
             .with_visible(visible),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "LiteBridge",
         options,
         Box::new(move |cc| Ok(Box::new(SettingsWindow::new(cc, shared, tx)))),
-    )
+    );
+    if let Err(e) = result {
+        log::error!("window failed: {e}");
+        platform::fatal(&format!(
+            "LiteBridge 창을 열지 못했습니다.\n{e}\n\n로그: {}",
+            litebridge::app::logging::path().display()
+        ));
+    }
 }

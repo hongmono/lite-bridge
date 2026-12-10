@@ -13,6 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::System::DataExchange::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -30,6 +31,8 @@ fn wide(text: &str) -> Vec<u16> {
 static INPUT_THREAD: AtomicU32 = AtomicU32::new(0);
 static COMMANDS: Mutex<VecDeque<InputCommand>> = Mutex::new(VecDeque::new());
 const WM_COMMANDS: u32 = WM_APP + 1;
+/// A capture ended inside a hook; take the hooks out from the message loop, not the callback.
+const WM_SETTLE: u32 = WM_APP + 2;
 const HOTKEY_ID: i32 = 1;
 
 pub struct Input;
@@ -99,6 +102,7 @@ fn input_thread(events: UnboundedSender<InputEvent>, ready: std_mpsc::Sender<()>
                     };
                     run_command(command);
                 },
+                WM_SETTLE => settle(),
                 WM_HOTKEY if msg.wParam == HOTKEY_ID as usize => emit(InputEvent::Hotkey),
                 _ => {
                     TranslateMessage(&msg);
@@ -143,10 +147,37 @@ unsafe fn run_command(command: InputCommand) {
             let ok = begin_capture(config);
             emit(InputEvent::CaptureStarted(ok));
         }
-        InputCommand::EndCapture | InputCommand::CancelRecord => end_mode(),
+        InputCommand::EndCapture => {
+            HOOKS.with(|h| {
+                if let Some(Hooks {
+                    mode: Mode::Capture(session),
+                    ..
+                }) = h.borrow_mut().as_mut()
+                {
+                    session.end();
+                }
+            });
+            settle();
+        }
+        InputCommand::CancelRecord => {
+            let recording = HOOKS.with(|h| {
+                matches!(
+                    h.borrow().as_ref().map(|h| &h.mode),
+                    Some(Mode::Record { .. })
+                )
+            });
+            if recording {
+                end_mode();
+            }
+        }
         InputCommand::Record { any_key } => {
             end_mode();
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), null_mut(), 0);
+            let hook = SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(keyboard_proc),
+                GetModuleHandleW(null()),
+                0,
+            );
             HOOKS.with(|h| {
                 let mut h = h.borrow_mut();
                 let h = h.as_mut().unwrap();
@@ -176,8 +207,13 @@ unsafe fn keys_down() -> Vec<u16> {
 
 unsafe fn begin_capture(config: crate::core::capture::CaptureConfig) -> bool {
     let session = Session::new(config, keys_down());
-    let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), null_mut(), 0);
-    let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), null_mut(), 0);
+    let keyboard = SetWindowsHookExW(
+        WH_KEYBOARD_LL,
+        Some(keyboard_proc),
+        GetModuleHandleW(null()),
+        0,
+    );
+    let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), GetModuleHandleW(null()), 0);
     if keyboard.is_null() || mouse.is_null() {
         if !keyboard.is_null() {
             UnhookWindowsHookEx(keyboard);
@@ -206,10 +242,35 @@ unsafe fn begin_capture(config: crate::core::capture::CaptureConfig) -> bool {
     true
 }
 
+/// After a capture ended: give the mouse back at once, and the keyboard once every key the
+/// phone saw go down has come back up.
+unsafe fn settle() {
+    let (drained, mouse, restore) = HOOKS.with(|h| {
+        let mut h = h.borrow_mut();
+        let h = h.as_mut().unwrap();
+        match &h.mode {
+            Mode::Capture(session) if session.is_ended() => (
+                session.drained(),
+                std::mem::replace(&mut h.mouse, null_mut()),
+                h.restore,
+            ),
+            _ => (false, null_mut(), h.restore),
+        }
+    });
+    if !mouse.is_null() {
+        UnhookWindowsHookEx(mouse);
+        SetCursorPos(restore.x, restore.y);
+    }
+    if drained {
+        end_mode();
+    }
+}
+
 unsafe fn end_mode() {
     let (was_capturing, restore) = HOOKS.with(|h| {
         let mut h = h.borrow_mut();
         let h = h.as_mut().unwrap();
+        let had_mouse = !h.mouse.is_null();
         for hook in [
             std::mem::replace(&mut h.keyboard, null_mut()),
             std::mem::replace(&mut h.mouse, null_mut()),
@@ -219,7 +280,7 @@ unsafe fn end_mode() {
             }
         }
         let mode = std::mem::replace(&mut h.mode, Mode::Idle);
-        (matches!(mode, Mode::Capture(_)), h.restore)
+        (matches!(mode, Mode::Capture(_)) && had_mouse, h.restore)
     });
     if was_capturing {
         SetCursorPos(restore.x, restore.y);
@@ -256,6 +317,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                         });
                         for emit in out {
                             let _ = h.events.send(InputEvent::Emit(emit));
+                        }
+                        if session.is_ended() {
+                            PostThreadMessageW(
+                                INPUT_THREAD.load(Ordering::SeqCst),
+                                WM_SETTLE,
+                                0,
+                                0,
+                            );
                         }
                         swallow
                     }
@@ -337,11 +406,14 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                         vertical: 0,
                         horizontal: wheel,
                     },
-                    _ => return true,
+                    _ => return !session.is_ended(),
                 };
                 let (swallow, out) = session.handle(input);
                 for emit in out {
                     let _ = h.events.send(InputEvent::Emit(emit));
+                }
+                if session.is_ended() {
+                    PostThreadMessageW(INPUT_THREAD.load(Ordering::SeqCst), WM_SETTLE, 0, 0);
                 }
                 swallow
             });
@@ -529,4 +601,17 @@ pub fn claim_single_instance() -> bool {
         let handle = CreateMutexW(null(), 0, name.as_ptr());
         !handle.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
     }
+}
+
+/// A release build has no console; the user needs to see why the app did not start.
+pub fn fatal(message: &str) {
+    let (text, title) = (wide(message), wide("LiteBridge"));
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_ICONERROR | MB_OK,
+        )
+    };
 }

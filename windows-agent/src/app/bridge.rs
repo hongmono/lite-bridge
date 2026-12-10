@@ -801,11 +801,11 @@ impl Bridge {
 
     /// `tell_hub` is false when the hub already ended it or the connection is gone.
     fn end_control(&mut self, tell_hub: bool) {
-        self.input.send(InputCommand::EndCapture);
-        self.udp = None;
         let Some(target) = self.m.controlling.take() else {
             return;
         };
+        self.input.send(InputCommand::EndCapture);
+        self.udp = None;
         self.route = self.route.wrapping_add(1);
         if tell_hub {
             self.hub.text(
@@ -929,7 +929,7 @@ impl Bridge {
     }
 
     fn notify(&self, title: &str, body: &str) {
-        eprintln!("{title}: {body}");
+        log::info!("notify: {title}: {body}");
         if !self.m.prefs.features.notifications {
             return;
         }

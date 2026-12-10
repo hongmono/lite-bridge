@@ -605,13 +605,14 @@ pub fn claim_single_instance() -> bool {
 
 /// A release build has no console; the user needs to see why the app did not start.
 pub fn fatal(message: &str) {
+    message_box(message, MB_ICONERROR);
+}
+
+pub fn notice(message: &str) {
+    message_box(message, MB_ICONINFORMATION);
+}
+
+fn message_box(message: &str, icon: MESSAGEBOX_STYLE) {
     let (text, title) = (wide(message), wide("LiteBridge"));
-    unsafe {
-        MessageBoxW(
-            null_mut(),
-            text.as_ptr(),
-            title.as_ptr(),
-            MB_ICONERROR | MB_OK,
-        )
-    };
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), icon | MB_OK) };
 }

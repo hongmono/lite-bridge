@@ -1,0 +1,260 @@
+# The only release path. Pushing a version tag (v0.7.0) builds the Mac DMG (Developer ID signed,
+# notarized, stapled), the Android APK (release key) and the Windows EXE on GitHub-hosted runners,
+# then publishes all three to the GitHub Release under the names the apps' updaters look for:
+# LiteBridge-<version>.dmg, LiteBridge-<version>.apk and LiteBridge-<version>-windows.exe.
+# Running it by hand (workflow_dispatch) builds and checks everything but publishes nothing.
+# Secrets and variables: docs/releasing.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the apps and the tag agree
+        id: check
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: echo "version=$(scripts/check-version.sh "$TAG")" >> "$GITHUB_OUTPUT"
+
+  mac:
+    needs: version
+    runs-on: xcode-27
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: swift --version
+      - name: Core checks
+        working-directory: mac-agent
+        run: swift run CoreChecks
+      - name: Import the Developer ID certificate and notary key
+        env:
+          P12: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          [[ -n $P12 && -n $NOTARY_KEY ]] || { echo "Mac signing secrets are missing (docs/releasing.md)" >&2; exit 1; }
+          keychain=$RUNNER_TEMP/release.keychain-db
+          password=$(uuidgen)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/developer-id.p12"
+          echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          security find-identity -p codesigning -v "$keychain"
+      - name: Build, sign and notarize the DMG
+        working-directory: mac-agent
+        env:
+          LITEBRIDGE_VERSION: ${{ needs.version.outputs.version }}
+          LITEBRIDGE_REQUIRE_NOTARIZATION: "1"
+          LITEBRIDGE_NOTARY_KEY: ${{ runner.temp }}/AuthKey.p8
+          LITEBRIDGE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          LITEBRIDGE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: scripts/build-dmg.sh
+      - name: Check the DMG
+        working-directory: mac-agent
+        env:
+          TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          dmg=build/LiteBridge-$VERSION.dmg
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+          team=$(codesign -dv build/LiteBridge.app 2>&1 | sed -n 's/^TeamIdentifier=//p')
+          echo "app signed by team $team"
+          # The Mac updater only installs a DMG from the same Developer ID team as the running app.
+          if [[ -n $TEAM_ID && $team != "$TEAM_ID" ]]; then
+            echo "signed by team $team, expected $TEAM_ID" >&2
+            exit 1
+          fi
+          shasum -a 256 "$dmg"
+      - name: Remove the signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: mac-agent/build/LiteBridge-${{ needs.version.outputs.version }}.dmg
+          if-no-files-found: error
+
+  android:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use JDK 21 and install zsh
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends zsh >/dev/null
+      - name: Unit tests
+        working-directory: android-agent
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+      - name: Build the release APK
+        working-directory: android-agent
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          LITEBRIDGE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ -n $KEYSTORE && -n $LITEBRIDGE_KEYSTORE_PASSWORD ]] || { echo "Android signing secrets are missing (docs/releasing.md)" >&2; exit 1; }
+          export LITEBRIDGE_KEYSTORE=$RUNNER_TEMP/release.jks
+          echo "$KEYSTORE" | base64 --decode > "$LITEBRIDGE_KEYSTORE"
+          scripts/build-release.sh
+          rm "$LITEBRIDGE_KEYSTORE"
+      - name: Check the APK's signing key
+        working-directory: android-agent
+        env:
+          # Android only installs an update signed with the same key as the installed app.
+          RELEASE_CERT_SHA256: 6d29d6765942912826e91eee8bad489f2b6aca5b32198f1e79a2d5126ab5da35
+        run: |
+          set -euo pipefail
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          apk=build/LiteBridge-$VERSION.apk
+          "$apksigner" verify --print-certs "$apk" | tee certs.txt
+          grep -q "SHA-256 digest: $RELEASE_CERT_SHA256" certs.txt || { echo "APK is not signed with the release key" >&2; exit 1; }
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android
+          path: android-agent/build/LiteBridge-${{ needs.version.outputs.version }}.apk
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-agent
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+      - name: Unit tests
+        run: cargo test --locked --lib --target $env:TARGET
+      - name: Build
+        run: cargo build --release --locked --target $env:TARGET
+      - name: Name the exe and check its metadata
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $exe = "dist/LiteBridge-$env:VERSION-windows.exe"
+          Copy-Item "target/$env:TARGET/release/litebridge.exe" $exe
+          $info = (Get-Item $exe).VersionInfo
+          $info | Format-List ProductName, ProductVersion, FileVersion, FileDescription, LegalCopyright
+          if ($info.ProductName -ne "LiteBridge") { throw "ProductName is '$($info.ProductName)'" }
+          if ($info.ProductVersion -ne $env:VERSION) { throw "ProductVersion is '$($info.ProductVersion)', expected $env:VERSION" }
+          (Get-FileHash $exe -Algorithm SHA256).Hash
+      - name: Upload the unsigned exe
+        id: upload-unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned
+          path: windows-agent/dist/LiteBridge-${{ needs.version.outputs.version }}-windows.exe
+          if-no-files-found: error
+      # Off until the repository variable SIGNPATH_ORGANIZATION_ID is set (docs/releasing.md).
+      # SignPath holds each request until a maintainer approves it.
+      - name: Submit to SignPath for signing
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: windows-agent/signed
+      - name: Check the signature
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        run: |
+          $exe = "signed/LiteBridge-$env:VERSION-windows.exe"
+          $sig = Get-AuthenticodeSignature $exe
+          $sig | Format-List Status, SignerCertificate
+          if ($sig.Status -ne "Valid") { throw "signature status is $($sig.Status)" }
+      - name: Upload the signed exe
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: windows-agent/signed/LiteBridge-${{ needs.version.outputs.version }}-windows.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [version, mac, android, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      WINDOWS_ARTIFACT: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && 'windows-signed' || 'windows-unsigned' }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{mac,android}"
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.WINDOWS_ARTIFACT }}
+          path: dist
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          files=("LiteBridge-$VERSION.dmg" "LiteBridge-$VERSION.apk" "LiteBridge-$VERSION-windows.exe")
+          ls -l "${files[@]}"
+          sha256sum "${files[@]}" | tee SHA256SUMS.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" "${files[@]}" SHA256SUMS.txt --verify-tag --title "LiteBridge $VERSION" --generate-notes \
+              --notes "Code signing policy: https://github.com/$GH_REPO#code-signing-policy"
+          fi

@@ -5,12 +5,30 @@ pub fn safe_filename(name: &str, id: &str) -> String {
     let cleaned: String = last
         .chars()
         .filter(|c| !c.is_control())
-        .map(|c| if matches!(c, '<' | '>' | '"' | '|' | '?' | '*') { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '<' | '>' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
-    let cleaned: String = cleaned.trim().trim_end_matches(['.', ' ']).chars().take(200).collect();
-    let stem = cleaned.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let cleaned: String = cleaned
+        .trim()
+        .trim_end_matches(['.', ' '])
+        .chars()
+        .take(200)
+        .collect();
+    let stem = cleaned
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
     if cleaned.is_empty() || cleaned.starts_with('.') || reserved {
         format!("file-{}", &id[..id.len().min(8)])
     } else {

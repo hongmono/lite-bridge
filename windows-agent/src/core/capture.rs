@@ -1,13 +1,18 @@
 //! What this PC's keyboard and mouse do while they drive a phone. The Windows hooks feed raw
 //! events in and swallow whatever this says to; the bridge sends what comes out.
 
-use super::keys::{self, hid_usage, modifier_of, vk, Mods, PhoneAction, Shortcut};
+use super::keys::{self, Mods, PhoneAction, Shortcut, hid_usage, modifier_of, vk};
 use super::packets;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawInput {
-    Key { vk: u16, scan: u16, extended: bool, down: bool },
+    Key {
+        vk: u16,
+        scan: u16,
+        extended: bool,
+        down: bool,
+    },
     /// Relative pointer movement in pixels.
     Move { dx: i32, dy: i32 },
     /// 1 left, 2 right, 3 middle, anything else ignored.
@@ -19,7 +24,10 @@ pub enum RawInput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Emit {
     Packet(Vec<u8>),
-    Move { dx: i32, dy: i32 },
+    Move {
+        dx: i32,
+        dy: i32,
+    },
     Action(PhoneAction),
     /// The user asked to hand control back.
     End,
@@ -62,7 +70,12 @@ impl Session {
     pub fn handle(&mut self, input: RawInput) -> (bool, Vec<Emit>) {
         let mut out = Vec::new();
         let swallow = match input {
-            RawInput::Key { vk: code, scan, extended, down } => self.key(code, scan, extended, down, &mut out),
+            RawInput::Key {
+                vk: code,
+                scan,
+                extended,
+                down,
+            } => self.key(code, scan, extended, down, &mut out),
             RawInput::Move { dx, dy } => {
                 if dx != 0 || dy != 0 {
                     out.push(Emit::Move { dx, dy });
@@ -83,7 +96,10 @@ impl Session {
                 }
                 true
             }
-            RawInput::Wheel { vertical, horizontal } => {
+            RawInput::Wheel {
+                vertical,
+                horizontal,
+            } => {
                 self.wheel.0 += horizontal;
                 self.wheel.1 += vertical;
                 let steps = (self.wheel.0 / 120, self.wheel.1 / 120);
@@ -98,7 +114,14 @@ impl Session {
         (swallow, out)
     }
 
-    fn key(&mut self, code: u16, scan: u16, extended: bool, down: bool, out: &mut Vec<Emit>) -> bool {
+    fn key(
+        &mut self,
+        code: u16,
+        scan: u16,
+        extended: bool,
+        down: bool,
+        out: &mut Vec<Emit>,
+    ) -> bool {
         if !down && self.passthrough.remove(&code) {
             return false;
         }
@@ -132,7 +155,12 @@ impl Session {
             return true;
         }
         if down {
-            let action = self.config.phone_shortcuts.iter().find(|(_, s)| s.matches(code, self.mods)).map(|(a, _)| *a);
+            let action = self
+                .config
+                .phone_shortcuts
+                .iter()
+                .find(|(_, s)| s.matches(code, self.mods))
+                .map(|(a, _)| *a);
             if let Some(action) = action {
                 self.action_keys.insert(code);
                 if !repeated || action.repeats() {
@@ -162,8 +190,16 @@ impl Session {
     /// 한/영, the chosen language key and Win+Space all switch the phone keyboard's language,
     /// which Samsung Keyboard binds to Shift+Space.
     fn switch_language(&self, out: &mut Vec<Emit>) {
-        out.push(Emit::Packet(packets::key(keys::HID_SPACE, keys::HID_LEFT_SHIFT, true)));
-        out.push(Emit::Packet(packets::key(keys::HID_SPACE, keys::HID_LEFT_SHIFT, false)));
+        out.push(Emit::Packet(packets::key(
+            keys::HID_SPACE,
+            keys::HID_LEFT_SHIFT,
+            true,
+        )));
+        out.push(Emit::Packet(packets::key(
+            keys::HID_SPACE,
+            keys::HID_LEFT_SHIFT,
+            false,
+        )));
         out.push(Emit::Packet(packets::key(0, self.mods.hid(false), false)));
     }
 }
@@ -200,17 +236,28 @@ impl MoveBatcher {
             return None;
         }
         let (dx, dy) = std::mem::take(&mut self.pending);
-        let Some(ready) = udp else { return Some(MoveOut::WebSocket(packets::mouse_move(dx, dy))) };
-        self.total = (self.total.0.wrapping_add(1), self.total.1.wrapping_add(dx), self.total.2.wrapping_add(dy));
+        let Some(ready) = udp else {
+            return Some(MoveOut::WebSocket(packets::mouse_move(dx, dy)));
+        };
+        self.total = (
+            self.total.0.wrapping_add(1),
+            self.total.1.wrapping_add(dx),
+            self.total.2.wrapping_add(dy),
+        );
         let packet = packets::mouse_total(self.total.0, self.total.1, self.total.2);
         self.total_only_over_udp = ready;
-        Some(if ready { MoveOut::Udp(packet) } else { MoveOut::WebSocket(packet) })
+        Some(if ready {
+            MoveOut::Udp(packet)
+        } else {
+            MoveOut::WebSocket(packet)
+        })
     }
 
     /// Clicks and keys go over the WebSocket; sending the latest total there first keeps them in
     /// order behind the movement. The phone ignores whichever copy of the total arrives second.
     pub fn sync_total(&mut self) -> Option<Vec<u8>> {
-        std::mem::take(&mut self.total_only_over_udp).then(|| packets::mouse_total(self.total.0, self.total.1, self.total.2))
+        std::mem::take(&mut self.total_only_over_udp)
+            .then(|| packets::mouse_total(self.total.0, self.total.1, self.total.2))
     }
 
     /// A new route (another phone, or UDP set up) starts totals from zero.
@@ -226,13 +273,22 @@ mod tests {
 
     fn session() -> Session {
         Session::new(
-            CaptureConfig { toggle: Shortcut::STANDARD_TOGGLE, language_key: vk::CAPITAL, phone_shortcuts: PhoneAction::defaults() },
+            CaptureConfig {
+                toggle: Shortcut::STANDARD_TOGGLE,
+                language_key: vk::CAPITAL,
+                phone_shortcuts: PhoneAction::defaults(),
+            },
             [vk::LCONTROL, vk::LMENU, 0x50],
         )
     }
 
     fn key(code: u16, scan: u16, down: bool) -> RawInput {
-        RawInput::Key { vk: code, scan, extended: false, down }
+        RawInput::Key {
+            vk: code,
+            scan,
+            extended: false,
+            down,
+        }
     }
 
     #[test]
@@ -240,7 +296,10 @@ mod tests {
         let mut s = session();
         assert_eq!(s.handle(key(0x50, 0x19, false)), (false, vec![]));
         assert_eq!(s.handle(key(vk::LCONTROL, 0x1D, false)).0, false);
-        assert!(s.handle(key(0x41, 0x1E, true)).0, "later keys are swallowed");
+        assert!(
+            s.handle(key(0x41, 0x1E, true)).0,
+            "later keys are swallowed"
+        );
     }
 
     #[test]
@@ -258,7 +317,10 @@ mod tests {
     fn shortcuts_end_control_and_fire_actions() {
         let mut s = session();
         s.handle(key(vk::LWIN, 0x5B, true));
-        assert_eq!(s.handle(key(vk::BACK, 0x0E, true)).1, vec![Emit::Action(PhoneAction::Back)]);
+        assert_eq!(
+            s.handle(key(vk::BACK, 0x0E, true)).1,
+            vec![Emit::Action(PhoneAction::Back)]
+        );
         assert_eq!(s.handle(key(vk::BACK, 0x0E, false)), (true, vec![]));
         s.handle(key(vk::LWIN, 0x5B, false));
         s.handle(key(vk::LCONTROL, 0x1D, true));
@@ -278,10 +340,34 @@ mod tests {
     #[test]
     fn both_buttons_end_and_wheel_counts_notches() {
         let mut s = session();
-        s.handle(RawInput::Button { button: 1, down: true });
-        assert_eq!(s.handle(RawInput::Button { button: 2, down: true }).1, vec![Emit::End]);
-        assert!(s.handle(RawInput::Wheel { vertical: 60, horizontal: 0 }).1.is_empty());
-        assert_eq!(s.handle(RawInput::Wheel { vertical: 60, horizontal: 0 }).1, vec![Emit::Packet(packets::scroll(0, 1))]);
+        s.handle(RawInput::Button {
+            button: 1,
+            down: true,
+        });
+        assert_eq!(
+            s.handle(RawInput::Button {
+                button: 2,
+                down: true
+            })
+            .1,
+            vec![Emit::End]
+        );
+        assert!(
+            s.handle(RawInput::Wheel {
+                vertical: 60,
+                horizontal: 0
+            })
+            .1
+            .is_empty()
+        );
+        assert_eq!(
+            s.handle(RawInput::Wheel {
+                vertical: 60,
+                horizontal: 0
+            })
+            .1,
+            vec![Emit::Packet(packets::scroll(0, 1))]
+        );
     }
 
     #[test]
@@ -289,12 +375,16 @@ mod tests {
         let mut b = MoveBatcher::default();
         b.add(3, 4);
         b.add(1, 0);
-        let Some(MoveOut::Udp(p)) = b.flush(Some(true)) else { panic!() };
+        let Some(MoveOut::Udp(p)) = b.flush(Some(true)) else {
+            panic!()
+        };
         assert_eq!(p, packets::mouse_total(1, 4, 4));
         assert_eq!(b.sync_total(), Some(packets::mouse_total(1, 4, 4)));
         assert_eq!(b.sync_total(), None);
         b.add(1, 1);
-        let Some(MoveOut::WebSocket(p)) = b.flush(None) else { panic!() };
+        let Some(MoveOut::WebSocket(p)) = b.flush(None) else {
+            panic!()
+        };
         assert_eq!(p, packets::mouse_move(1, 1));
     }
 }

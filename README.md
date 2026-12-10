@@ -1,18 +1,18 @@
 # LiteBridge
 
-LiteBridge는 Mac과 Android 휴대폰을 잇는 가벼운 개인용 연동 도구입니다. 지금 할 수 있는 일은 네 가지입니다.
+LiteBridge는 Mac·Windows PC와 Android 휴대폰을 잇는 가벼운 개인용 연동 도구입니다. 지금 할 수 있는 일은 네 가지입니다.
 
 - **클립보드 공유.** 한쪽에서 복사한 텍스트와 이미지가 다른 쪽 클립보드에 바로 들어갑니다. 파일은 클립보드로 보내지 않습니다.
 - **파일 보내기.** 휴대폰 파일은 공유 메뉴로 Mac에 보내고, Mac의 `다운로드/LiteBridge`에 저장됩니다.
 - **인증번호 자동 복사.** 휴대폰에 온 문자·앱 알림에서 인증번호를 찾아 Mac 클립보드에 넣고, 60초 뒤 지웁니다.
 - **휴대폰 조작.** Mac의 키보드와 마우스로 휴대폰을 조작합니다. 휴대폰에 마우스 포인터가 뜨고, 한글은 휴대폰 키보드 앱이 조합합니다.
 
-구성은 **허브 하나와 클라이언트 여러 개**입니다. 허브는 집 서버, Mac, 클라우드 VM 등 어디에나 둘 수 있습니다. Mac 앱과 Android 앱은 둘 다 허브에 TLS WebSocket으로 접속하고, 허브에 붙은 기기끼리 클립보드를 공유합니다.
+구성은 **허브 하나와 클라이언트 여러 개**입니다. 허브는 집 서버, Mac, 클라우드 VM 등 어디에나 둘 수 있습니다. Mac 앱, Windows 앱, Android 앱은 모두 허브에 TLS WebSocket으로 접속하고, 허브에 붙은 기기끼리 클립보드를 공유합니다.
 
 ```
- Mac 앱 ──┐                 ┌── Android 앱
-          ├── 허브 (Bun) ───┤
- Mac 앱 ──┘    Tailscale    └── Android 앱
+ Mac 앱 ─────┐                 ┌── Android 앱
+             ├── 허브 (Bun) ───┤
+ Windows 앱 ─┘    Tailscale    └── Android 앱
 ```
 
 ## 준비물
@@ -22,6 +22,7 @@ LiteBridge는 Mac과 Android 휴대폰을 잇는 가벼운 개인용 연동 도�
 | 허브 | Docker, 또는 [Bun](https://bun.sh) 1.3 이상 |
 | 네트워크 | **[Tailscale](https://tailscale.com) 필수.** 허브와 모든 기기를 같은 tailnet에 넣습니다 |
 | Mac | macOS 14 이상 |
+| Windows | Windows 10 이상 (64비트) |
 | Android | Android 13 이상 |
 | 선택 | 휴대폰에서 복사만 해도 보내기, 가려진 인증번호 읽기: [Shizuku](https://shizuku.rikka.app) |
 
@@ -126,7 +127,22 @@ docker compose exec hub bun src/main.ts device remove galaxy-z-fold8
 - **보내지 않는 것.** 1Password, 암호 앱, Bitwarden, KeePassXC가 앞에 있을 때 복사한 내용과 `org.nspasteboard.ConcealedType` 표시가 있는 내용은 보내지 않습니다.
 - **스크립트로 등록.** `/Applications/LiteBridge.app/Contents/MacOS/LiteBridge --enroll 100.x.y.z "MacBook Pro"`
 
-## 3. Android 앱
+## 3. Windows 앱
+
+1. [Releases](https://github.com/hongmono/lite-bridge/releases/latest)에서 `LiteBridge-<버전>-windows.exe`를 받아 원하는 폴더(예: `%LOCALAPPDATA%\LiteBridge`)에 두고 실행합니다. 서명하지 않은 실행 파일이라 SmartScreen이 막으면 **추가 정보** → **실행**을 누릅니다.
+2. 설정 창에 허브 주소를 넣고 **연결**을 누릅니다. 기기 이름은 컴퓨터 이름이 기본값입니다.
+3. 설정 창을 닫아도 알림 영역(시계 옆) 아이콘으로 계속 동작합니다. 아이콘을 누르면 설정 창이, 오른쪽 클릭하면 메뉴가 열립니다.
+
+Mac 앱과 기능이 같고, 다른 점은 다음과 같습니다.
+
+- **허브 버전.** Windows 기기는 이 버전 이후의 허브에만 등록됩니다. 예전 허브는 "허브가 Windows 기기를 모릅니다"라고 거절하므로 허브를 다시 빌드합니다.
+- **자동 실행.** 처음 실행할 때 로그인 시 자동 실행(`HKCU\...\Run`)에 스스로 등록합니다. 설정 창에서 끌 수 있습니다.
+- **토큰 보관.** 기기 토큰은 Windows 사용자 계정에 묶인 DPAPI로 암호화해 `%APPDATA%\LiteBridge`에 둡니다.
+- **휴대폰 조작.** 조작 전환 단축키 기본값은 Ctrl+Alt+P, 한영 전환 키 기본값은 한/영 키입니다. Ctrl·Alt·Shift는 휴대폰에서도 같은 뜻이고 Windows 키는 휴대폰의 Meta입니다. 휴대폰 단축키 기본값은 Win+H(홈), Win+Backspace(뒤로), Win+Tab(최근 앱), Win+N(알림 창)입니다. 조작하는 동안 PC 마우스 포인터는 화면 가운데에 멈춰 있습니다. 관리자 권한으로 실행한 창이 앞에 있으면 Windows가 입력을 넘겨주지 않으니 다른 창을 누른 뒤 시작합니다.
+- **보내지 않는 것.** 1Password, Bitwarden, KeePass, KeePassXC가 앞에 있을 때 복사한 내용과, 클립보드 기록 제외 표시가 있는 내용은 보내지 않습니다. 받은 인증번호는 Windows 클립보드 기록과 클라우드 동기화에 남기지 않습니다.
+- **업데이트.** 새 버전이 나오면 알림을 띄우고 설정 창에서 릴리스 페이지를 엽니다. 실행 파일에 서명이 없어 받은 파일을 검증할 방법이 없으므로 스스로 바꿔 끼우지 않습니다.
+
+## 4. Android 앱
 
 1. 휴대폰에서 [Releases](https://github.com/hongmono/lite-bridge/releases/latest)의 `LiteBridge-<버전>.apk`를 받아 엽니다. "출처를 알 수 없는 앱 설치"를 허용하라고 하면 허용합니다.
 2. LiteBridge를 열고 허브 주소를 넣은 뒤 **연결**을 누릅니다. 위쪽 상태가 "연결됨: MacBook Pro"처럼 바뀌면 됩니다.
@@ -233,6 +249,7 @@ Android는 화면 앞에 있는 앱과 키보드에게만 클립보드를 읽게
 | --- | --- |
 | `hub/` | `bun test`. 입력 채널 지연은 `bun bench/latency.ts` |
 | `mac-agent/` | `swift run CoreChecks` (Command Line Tools만으로 도는 실행형 검사) |
+| `windows-agent/` | `cargo test` (프로토콜·키 처리 규칙과, `bun`으로 실제 허브를 띄워 등록·클립보드·파일·인증서·삭제를 확인). 허브 유휴 시간 초과 확인은 `cargo test -- --ignored` |
 | `android-agent/` | `./gradlew :app:testDebugUnitTest` (인증번호 추출 규칙, 업데이트 버전 비교) |
 
 배포 파일은 다음 스크립트로 만듭니다.
@@ -240,9 +257,12 @@ Android는 화면 앞에 있는 앱과 키보드에게만 클립보드를 읽게
 | 파일 | 명령 | 필요한 것 |
 | --- | --- | --- |
 | Mac DMG | `mac-agent/scripts/build-dmg.sh` | Developer ID 인증서, 공증용 `notarytool` 키체인 프로필(`LITEBRIDGE_NOTARY_PROFILE`, 기본 `litebridge-notary`) |
+| Windows EXE | `windows-agent/scripts/build-release.sh` | `rustup target add x86_64-pc-windows-gnu`, `brew install mingw-w64`. macOS에서 크로스 빌드합니다 |
 | Android APK | `android-agent/scripts/build-release.sh` | 저장소 밖 서명 키(`LITEBRIDGE_KEYSTORE`)와 Keychain의 비밀번호 |
 
-앱의 업데이트는 최신 릴리스에서 `.dmg`와 `.apk`로 끝나는 첫 파일을 받습니다. DMG 안의 앱 이름은 `LiteBridge.app`이어야 하고, 태그(`v0.4.0`)와 앱 버전이 같아야 Mac이 설치합니다. 버전을 올릴 때는 `LITEBRIDGE_VERSION`과 `android-agent/app/build.gradle.kts`의 `versionName`·`versionCode`를 함께 올립니다.
+앱의 업데이트는 최신 릴리스에서 `.dmg`와 `.apk`로 끝나는 첫 파일을 받고, Windows 앱은 `.exe` 파일이 있을 때만 알립니다. DMG 안의 앱 이름은 `LiteBridge.app`이어야 하고, 태그(`v0.4.0`)와 앱 버전이 같아야 Mac이 설치합니다. 버전을 올릴 때는 `LITEBRIDGE_VERSION`, `android-agent/app/build.gradle.kts`의 `versionName`·`versionCode`, `windows-agent/Cargo.toml`의 `version`을 함께 올립니다.
+
+Windows 앱은 macOS에서도 빌드하고 실행됩니다(`cd windows-agent && cargo run`). 키보드·마우스 조작만 빠지며, 디버그 빌드는 `LiteBridge-dev` 폴더를 따로 씁니다. `LITEBRIDGE_SCREENSHOT=<png 경로>`를 주면 3초 뒤 설정 창을 PNG로 저장하고 끝납니다.
 
 개발용 Mac 앱은 `LITEBRIDGE_DEV=1 mac-agent/scripts/build-app.sh`로 만듭니다. 번들 ID와 Keychain 항목이 따로라서 쓰고 있는 앱을 건드리지 않습니다.
 

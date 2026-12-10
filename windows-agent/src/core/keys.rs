@@ -74,7 +74,10 @@ impl Mods {
     /// phone's Meta) goes along only with a key, because Android opens its app drawer when Meta
     /// is pressed and released on its own.
     pub fn hid(&self, with_meta: bool) -> u8 {
-        (self.ctrl as u8) | (self.shift as u8) << 1 | (self.alt as u8) << 2 | ((with_meta && self.win) as u8) << 3
+        (self.ctrl as u8)
+            | (self.shift as u8) << 1
+            | (self.alt as u8) << 2
+            | ((with_meta && self.win) as u8) << 3
     }
 }
 
@@ -254,7 +257,15 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub const fn new(vk: u16, ctrl: bool, alt: bool, shift: bool, win: bool) -> Shortcut {
-        Shortcut { vk, mods: Mods { ctrl, alt, shift, win } }
+        Shortcut {
+            vk,
+            mods: Mods {
+                ctrl,
+                alt,
+                shift,
+                win,
+            },
+        }
     }
 
     /// Ctrl+Alt+P starts and ends phone control.
@@ -262,18 +273,24 @@ impl Shortcut {
 
     pub fn display(&self) -> String {
         let m = self.mods;
-        let mut parts: Vec<String> = [(m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift"), (m.win, "Win")]
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, name)| name.to_string())
-            .collect();
+        let mut parts: Vec<String> = [
+            (m.ctrl, "Ctrl"),
+            (m.alt, "Alt"),
+            (m.shift, "Shift"),
+            (m.win, "Win"),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, name)| name.to_string())
+        .collect();
         parts.push(key_name(self.vk));
         parts.join("+")
     }
 
     /// A shortcut must not swallow ordinary typing: it needs a modifier other than Shift, or a function key.
     pub fn is_usable(&self) -> bool {
-        (self.mods.ctrl || self.mods.alt || self.mods.win || is_function_key(self.vk)) && modifier_of(self.vk).is_none()
+        (self.mods.ctrl || self.mods.alt || self.mods.win || is_function_key(self.vk))
+            && modifier_of(self.vk).is_none()
     }
 
     pub fn matches(&self, code: u16, mods: Mods) -> bool {
@@ -351,10 +368,22 @@ impl PhoneAction {
     /// for the same actions, so the defaults take nothing the phone would otherwise do.
     pub fn defaults() -> BTreeMap<PhoneAction, Shortcut> {
         BTreeMap::from([
-            (PhoneAction::Home, Shortcut::new(0x48, false, false, false, true)),
-            (PhoneAction::Back, Shortcut::new(vk::BACK, false, false, false, true)),
-            (PhoneAction::Recents, Shortcut::new(vk::TAB, false, false, false, true)),
-            (PhoneAction::Notifications, Shortcut::new(0x4E, false, false, false, true)),
+            (
+                PhoneAction::Home,
+                Shortcut::new(0x48, false, false, false, true),
+            ),
+            (
+                PhoneAction::Back,
+                Shortcut::new(vk::BACK, false, false, false, true),
+            ),
+            (
+                PhoneAction::Recents,
+                Shortcut::new(vk::TAB, false, false, false, true),
+            ),
+            (
+                PhoneAction::Notifications,
+                Shortcut::new(0x4E, false, false, false, true),
+            ),
         ])
     }
 }
@@ -377,11 +406,30 @@ mod tests {
     #[test]
     fn names_and_usability() {
         assert_eq!(Shortcut::STANDARD_TOGGLE.display(), "Ctrl+Alt+P");
-        assert_eq!(PhoneAction::defaults()[&PhoneAction::Back].display(), "Win+Backspace");
+        assert_eq!(
+            PhoneAction::defaults()[&PhoneAction::Back].display(),
+            "Win+Backspace"
+        );
         assert!(!Shortcut::new(0x41, false, false, true, false).is_usable());
         assert!(Shortcut::new(0x7B, false, false, false, false).is_usable());
-        assert_eq!(Mods { ctrl: true, win: true, ..Default::default() }.hid(false), 0x01);
-        assert_eq!(Mods { ctrl: true, win: true, ..Default::default() }.hid(true), 0x09);
+        assert_eq!(
+            Mods {
+                ctrl: true,
+                win: true,
+                ..Default::default()
+            }
+            .hid(false),
+            0x01
+        );
+        assert_eq!(
+            Mods {
+                ctrl: true,
+                win: true,
+                ..Default::default()
+            }
+            .hid(true),
+            0x09
+        );
     }
 
     #[test]
@@ -389,6 +437,9 @@ mod tests {
         let map = PhoneAction::defaults();
         let json = serde_json::to_string(&map).unwrap();
         assert!(json.contains("\"volumeUp\"") || json.contains("\"home\""));
-        assert_eq!(serde_json::from_str::<BTreeMap<PhoneAction, Shortcut>>(&json).unwrap(), map);
+        assert_eq!(
+            serde_json::from_str::<BTreeMap<PhoneAction, Shortcut>>(&json).unwrap(),
+            map
+        );
     }
 }

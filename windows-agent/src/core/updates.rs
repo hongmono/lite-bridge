@@ -7,7 +7,12 @@ pub struct AppVersion(Vec<u64>);
 
 impl AppVersion {
     pub fn parse(text: &str) -> Option<AppVersion> {
-        let parts: Option<Vec<u64>> = text.strip_prefix('v').unwrap_or(text).split('.').map(|p| p.parse().ok()).collect();
+        let parts: Option<Vec<u64>> = text
+            .strip_prefix('v')
+            .unwrap_or(text)
+            .split('.')
+            .map(|p| p.parse().ok())
+            .collect();
         parts.filter(|p| !p.is_empty()).map(AppVersion)
     }
 
@@ -19,7 +24,15 @@ impl AppVersion {
 impl Ord for AppVersion {
     fn cmp(&self, other: &Self) -> Ordering {
         let n = self.0.len().max(other.0.len());
-        (0..n).map(|i| self.0.get(i).unwrap_or(&0).cmp(other.0.get(i).unwrap_or(&0))).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+        (0..n)
+            .map(|i| {
+                self.0
+                    .get(i)
+                    .unwrap_or(&0)
+                    .cmp(other.0.get(i).unwrap_or(&0))
+            })
+            .find(|o| o.is_ne())
+            .unwrap_or(Ordering::Equal)
     }
 }
 
@@ -69,10 +82,17 @@ pub fn update_from_latest(json: &str, current: &AppVersion) -> Option<AvailableU
     }
     let release: Release = serde_json::from_str(json).ok()?;
     let version = AppVersion::parse(&release.tag_name)?;
-    if version <= *current || !release.assets.iter().any(|a| a.name.ends_with(".exe")) || !release.html_url.starts_with("https://github.com/") {
+    if version <= *current
+        || !release.assets.iter().any(|a| a.name.ends_with(".exe"))
+        || !release.html_url.starts_with("https://github.com/")
+    {
         return None;
     }
-    Some(AvailableUpdate { version, page: release.html_url, summary: release.body.as_deref().and_then(summary) })
+    Some(AvailableUpdate {
+        version,
+        page: release.html_url,
+        summary: release.body.as_deref().and_then(summary),
+    })
 }
 
 /// The first line of the release notes as plain text: Markdown links keep their words, emphasis goes.
@@ -81,8 +101,12 @@ fn summary(notes: &str) -> Option<String> {
     let mut out = String::new();
     let mut rest = line;
     while let Some(open) = rest.find('[') {
-        let Some(close) = rest[open..].find("](").map(|i| open + i) else { break };
-        let Some(end) = rest[close..].find(')').map(|i| close + i) else { break };
+        let Some(close) = rest[open..].find("](").map(|i| open + i) else {
+            break;
+        };
+        let Some(end) = rest[close..].find(')').map(|i| close + i) else {
+            break;
+        };
         out.push_str(&rest[..open]);
         out.push_str(&rest[open + 1..close]);
         rest = &rest[end + 1..];
@@ -110,8 +134,17 @@ mod tests {
             "body":"**Windows** support, see [docs](https://x).\nmore","assets":[{"name":"LiteBridge-9.0.0.dmg"},{"name":"LiteBridge-9.0.0-windows.exe"}]}"#;
         let update = update_from_latest(json, &AppVersion::parse("0.4.0").unwrap()).unwrap();
         assert_eq!(update.version.to_string(), "9.0.0");
-        assert_eq!(update.summary.as_deref(), Some("Windows support, see docs."));
-        assert!(update_from_latest(&json.replace("windows.exe", "windows.zip"), &AppVersion::parse("0.4.0").unwrap()).is_none());
+        assert_eq!(
+            update.summary.as_deref(),
+            Some("Windows support, see docs.")
+        );
+        assert!(
+            update_from_latest(
+                &json.replace("windows.exe", "windows.zip"),
+                &AppVersion::parse("0.4.0").unwrap()
+            )
+            .is_none()
+        );
         assert!(update_from_latest(json, &AppVersion::parse("9.0.0").unwrap()).is_none());
     }
 }

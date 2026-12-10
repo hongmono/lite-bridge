@@ -14,7 +14,12 @@ impl HubAddress {
     pub fn parse(text: &str) -> Option<HubAddress> {
         let text = text.trim();
         let rest = match text.split_once("://") {
-            Some((scheme, rest)) if ["http", "https", "ws", "wss"].contains(&scheme.to_ascii_lowercase().as_str()) => rest,
+            Some((scheme, rest))
+                if ["http", "https", "ws", "wss"]
+                    .contains(&scheme.to_ascii_lowercase().as_str()) =>
+            {
+                rest
+            }
             Some(_) => return None,
             None => text,
         };
@@ -36,15 +41,26 @@ impl HubAddress {
             Some(p) => p.parse().ok().filter(|&p| p != 0)?,
             None => Self::DEFAULT_PORT,
         };
-        Some(HubAddress { host: host.to_ascii_lowercase(), port })
+        Some(HubAddress {
+            host: host.to_ascii_lowercase(),
+            port,
+        })
     }
 
     fn authority(&self) -> String {
-        if self.host.contains(':') { format!("[{}]:{}", self.host, self.port) } else { format!("{}:{}", self.host, self.port) }
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
     }
 
     pub fn url(&self, path: &str) -> String {
-        format!("https://{}/{}", self.authority(), path.trim_start_matches('/'))
+        format!(
+            "https://{}/{}",
+            self.authority(),
+            path.trim_start_matches('/')
+        )
     }
 
     pub fn web_socket(&self) -> String {
@@ -66,7 +82,8 @@ impl Serialize for HubAddress {
 impl<'de> Deserialize<'de> for HubAddress {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;
-        HubAddress::parse(&text).ok_or_else(|| serde::de::Error::custom(format!("bad hub address {text}")))
+        HubAddress::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("bad hub address {text}")))
     }
 }
 
@@ -79,8 +96,16 @@ mod tests {
         let a = HubAddress::parse(" 100.1.2.3 ").unwrap();
         assert_eq!(a.url("v1/enroll"), "https://100.1.2.3:18420/v1/enroll");
         assert_eq!(a.web_socket(), "wss://100.1.2.3:18420/v1/ws");
-        assert_eq!(HubAddress::parse("http://Hub.tailnet.ts.net:9000/x").unwrap().display(), "hub.tailnet.ts.net:9000");
-        assert_eq!(HubAddress::parse("[fd7a::1]:18421").unwrap().url("health"), "https://[fd7a::1]:18421/health");
+        assert_eq!(
+            HubAddress::parse("http://Hub.tailnet.ts.net:9000/x")
+                .unwrap()
+                .display(),
+            "hub.tailnet.ts.net:9000"
+        );
+        assert_eq!(
+            HubAddress::parse("[fd7a::1]:18421").unwrap().url("health"),
+            "https://[fd7a::1]:18421/health"
+        );
         assert!(HubAddress::parse("").is_none());
         assert!(HubAddress::parse("ftp://x").is_none());
         assert!(HubAddress::parse("host:abc").is_none());

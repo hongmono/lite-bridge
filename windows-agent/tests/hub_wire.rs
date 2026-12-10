@@ -1,15 +1,15 @@
 //! Drives the client against the real Bun hub from ../hub. Needs `bun` on PATH.
 
 use litebridge::core::address::HubAddress;
-use litebridge::core::frames::{sha256_hex, FileOffer, Inbound, Outbound};
+use litebridge::core::frames::{FileOffer, Inbound, Outbound, sha256_hex};
+use litebridge::net::HubLink;
 use litebridge::net::http::{self, PreparedFile};
 use litebridge::net::hub::{self, HubCommand, HubEvent, HubHandle, HubState, Stop};
 use litebridge::net::tls::Pin;
-use litebridge::net::HubLink;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::timeout;
 
 struct Hub {
@@ -41,7 +41,11 @@ fn temp_dir(tag: &str) -> TempDir {
 
 async fn start_hub() -> Hub {
     let dir = temp_dir("hub");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let main = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hub/src/main.ts");
     let child = Command::new("bun")
         .arg(main)
@@ -52,9 +56,16 @@ async fn start_hub() -> Hub {
         .stderr(Stdio::null())
         .spawn()
         .expect("bun must be installed to run the hub");
-    let hub = Hub { child, address: HubAddress::parse(&format!("127.0.0.1:{port}")).unwrap(), _dir: dir };
+    let hub = Hub {
+        child,
+        address: HubAddress::parse(&format!("127.0.0.1:{port}")).unwrap(),
+        _dir: dir,
+    };
     for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
             return hub;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -89,7 +100,8 @@ impl Client {
     }
 
     async fn connected(&mut self) {
-        self.until(|e| matches!(e, HubEvent::State(HubState::Connected { .. })).then_some(())).await
+        self.until(|e| matches!(e, HubEvent::State(HubState::Connected { .. })).then_some(()))
+            .await
     }
 
     async fn stopped(&mut self) -> Stop {
@@ -108,7 +120,10 @@ async fn enrolls_as_windows_and_relays_clipboard_text() {
     let other = http::enroll(&hub.address, "Laptop").await.unwrap();
     assert_eq!(pc.device_id, "desk-pc");
     assert_eq!(pc.fingerprint.len(), 64);
-    assert_eq!(pc.fingerprint, other.fingerprint, "both pinned the same hub certificate");
+    assert_eq!(
+        pc.fingerprint, other.fingerprint,
+        "both pinned the same hub certificate"
+    );
 
     let mut a = Client::start(&pc);
     let mut b = Client::start(&other);
@@ -116,7 +131,11 @@ async fn enrolls_as_windows_and_relays_clipboard_text() {
     b.connected().await;
     let devices = a
         .until(|e| match e {
-            HubEvent::Frame(Inbound::Hello { devices, .. }) if devices.iter().all(|d| d.online) && devices.len() == 2 => Some(devices.clone()),
+            HubEvent::Frame(Inbound::Hello { devices, .. })
+                if devices.iter().all(|d| d.online) && devices.len() == 2 =>
+            {
+                Some(devices.clone())
+            }
             _ => None,
         })
         .await;
@@ -130,7 +149,14 @@ async fn enrolls_as_windows_and_relays_clipboard_text() {
             _ => None,
         })
         .await;
-    assert_eq!((clip.text.as_str(), clip.sha256.as_str(), clip.from.as_deref()), ("안녕 from Windows", hash.as_str(), Some("desk-pc")));
+    assert_eq!(
+        (
+            clip.text.as_str(),
+            clip.sha256.as_str(),
+            clip.from.as_deref()
+        ),
+        ("안녕 from Windows", hash.as_str(), Some("desk-pc"))
+    );
 }
 
 #[tokio::test]
@@ -155,12 +181,29 @@ async fn uploads_and_downloads_a_file_with_its_hash_checked() {
         ts: 0,
         from: None,
     };
-    let saved = http::download(&client, &pc, &offer, &dir.0.join("in")).await.unwrap();
+    let saved = http::download(&client, &pc, &offer, &dir.0.join("in"))
+        .await
+        .unwrap();
     assert_eq!(saved, dir.0.join("in").join("보고서.pdf"));
     assert_eq!(std::fs::read(&saved).unwrap(), b"%PDF-1.4 hello");
+    let again = http::download(&client, &pc, &offer, &dir.0.join("in"))
+        .await
+        .unwrap();
+    assert_eq!(
+        again,
+        dir.0.join("in").join("보고서 2.pdf"),
+        "an existing file is kept"
+    );
 
-    let tampered = FileOffer { sha256: sha256_hex(b"other"), ..offer };
-    assert!(http::download(&client, &pc, &tampered, &dir.0.join("bad")).await.is_err());
+    let tampered = FileOffer {
+        sha256: sha256_hex(b"other"),
+        ..offer
+    };
+    assert!(
+        http::download(&client, &pc, &tampered, &dir.0.join("bad"))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -181,20 +224,44 @@ async fn a_removed_device_stops_instead_of_retrying() {
     let mut b = Client::start(&other);
     a.connected().await;
     b.connected().await;
-    b.handle.text_flushed(Outbound::Remove { id: pc.device_id.clone() }.to_json()).await;
+    b.handle
+        .text_flushed(
+            Outbound::Remove {
+                id: pc.device_id.clone(),
+            }
+            .to_json(),
+        )
+        .await;
     assert_eq!(a.stopped().await, Stop::Removed, "close code 4401");
 
     let mut again = Client::start(&pc);
-    assert_eq!(again.stopped().await, Stop::Removed, "HTTP 401 on reconnect");
+    assert_eq!(
+        again.stopped().await,
+        Stop::Removed,
+        "HTTP 401 on reconnect"
+    );
 }
 
 #[tokio::test]
 async fn an_unreachable_hub_waits_and_retries() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let link = HubLink { address: HubAddress::parse(&format!("127.0.0.1:{port}")).unwrap(), fingerprint: "0".repeat(64), device_id: "pc".into(), token: "t".into() };
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let link = HubLink {
+        address: HubAddress::parse(&format!("127.0.0.1:{port}")).unwrap(),
+        fingerprint: "0".repeat(64),
+        device_id: "pc".into(),
+        token: "t".into(),
+    };
     let mut client = Client::start(&link);
-    client.until(|e| matches!(e, HubEvent::State(HubState::Waiting { .. })).then_some(())).await;
-    client.until(|e| matches!(e, HubEvent::State(HubState::Connecting)).then_some(())).await;
+    client
+        .until(|e| matches!(e, HubEvent::State(HubState::Waiting { .. })).then_some(()))
+        .await;
+    client
+        .until(|e| matches!(e, HubEvent::State(HubState::Connecting)).then_some(()))
+        .await;
 }
 
 /// The hub closes sockets silent for 150 s; the client's 60 s ping must count as traffic.
@@ -207,8 +274,14 @@ async fn an_idle_connection_survives_the_hub_timeout() {
     client.connected().await;
     let watch = async {
         while let Some(event) = client.events.recv().await {
-            assert!(!matches!(event, HubEvent::State(HubState::Waiting { .. })), "socket dropped while idle: {event:?}");
+            assert!(
+                !matches!(event, HubEvent::State(HubState::Waiting { .. })),
+                "socket dropped while idle: {event:?}"
+            );
         }
     };
-    assert!(timeout(Duration::from_secs(170), watch).await.is_err(), "client ended");
+    assert!(
+        timeout(Duration::from_secs(170), watch).await.is_err(),
+        "client ended"
+    );
 }

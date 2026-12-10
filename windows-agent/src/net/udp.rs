@@ -1,6 +1,6 @@
 use base64::Engine;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
@@ -17,9 +17,16 @@ pub struct UdpMoves {
 
 impl UdpMoves {
     pub async fn open(host: &str, port: u16, token_base64: &str) -> Option<UdpMoves> {
-        let token = base64::engine::general_purpose::STANDARD.decode(token_base64).ok().filter(|t| t.len() == 16)?;
+        let token = base64::engine::general_purpose::STANDARD
+            .decode(token_base64)
+            .ok()
+            .filter(|t| t.len() == 16)?;
         let target = tokio::net::lookup_host((host, port)).await.ok()?.next()?;
-        let bind = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+        let bind = if target.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        };
         let socket = Arc::new(UdpSocket::bind(bind).await.ok()?);
         socket.connect(target).await.ok()?;
         let ready = Arc::new(AtomicBool::new(false));
@@ -38,15 +45,19 @@ impl UdpMoves {
                             next_hello = tokio::time::Instant::now() + Duration::from_secs(every);
                         }
                         received = socket.recv(&mut buffer) => {
-                            if let Ok(n) = received {
-                                if buffer[..n] == hello[..] { ready.store(true, Ordering::Relaxed); }
-                            }
+                            if let Ok(n) = received
+                                && buffer[..n] == hello[..] { ready.store(true, Ordering::Relaxed); }
                         }
                     }
                 }
             }
         });
-        Some(UdpMoves { socket, token, ready, task })
+        Some(UdpMoves {
+            socket,
+            token,
+            ready,
+            task,
+        })
     }
 
     pub fn ready(&self) -> bool {
@@ -55,7 +66,9 @@ impl UdpMoves {
 
     /// `packet` is a mouse-total input packet; the datagram is the token followed by it.
     pub fn send(&self, packet: &[u8]) {
-        let _ = self.socket.try_send(&[self.token.as_slice(), packet].concat());
+        let _ = self
+            .socket
+            .try_send(&[self.token.as_slice(), packet].concat());
     }
 }
 

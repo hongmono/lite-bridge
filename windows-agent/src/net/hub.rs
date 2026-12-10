@@ -2,19 +2,19 @@
 //! retrying cannot help: the device was removed, the hub speaks another protocol, or the hub's
 //! certificate is not the one pinned at enrollment.
 
-use super::tls::Pin;
 use super::HubLink;
-use crate::core::frames::{Inbound, Peer, PROTOCOL_VERSION};
+use super::tls::Pin;
+use crate::core::frames::{Inbound, PROTOCOL_VERSION, Peer};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{sleep, timeout, Instant};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +37,9 @@ impl Stop {
     pub fn message(&self) -> String {
         match self {
             Stop::Removed => "이 기기는 허브에서 삭제되었습니다".into(),
-            Stop::Outdated(hub) => format!("허브(프로토콜 {hub})와 앱 버전이 맞지 않습니다. 업데이트가 필요합니다"),
+            Stop::Outdated(hub) => {
+                format!("허브(프로토콜 {hub})와 앱 버전이 맞지 않습니다. 업데이트가 필요합니다")
+            }
             Stop::WrongCertificate => "허브 인증서가 등록할 때와 다릅니다".into(),
         }
     }
@@ -102,7 +104,10 @@ enum Ended {
     Shutdown,
 }
 
-async fn run(mut commands: mpsc::UnboundedReceiver<HubCommand>, events: mpsc::UnboundedSender<HubEvent>) {
+async fn run(
+    mut commands: mpsc::UnboundedReceiver<HubCommand>,
+    events: mpsc::UnboundedSender<HubEvent>,
+) {
     let state = |s: HubState| {
         let _ = events.send(HubEvent::State(s));
     };
@@ -167,7 +172,10 @@ async fn idle(commands: &mut mpsc::UnboundedReceiver<HubCommand>) -> Ended {
     }
 }
 
-async fn wait_until(wake: Instant, commands: &mut mpsc::UnboundedReceiver<HubCommand>) -> Option<Ended> {
+async fn wait_until(
+    wake: Instant,
+    commands: &mut mpsc::UnboundedReceiver<HubCommand>,
+) -> Option<Ended> {
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(wake) => return None,
@@ -192,7 +200,9 @@ async fn session(
     let mut ws = match timeout(Duration::from_secs(15), connect(link, &pin)).await {
         Err(_) => return Ended::Retry("연결 시간이 초과되었습니다".into()),
         Ok(Err(_)) if pin.rejected() => return Ended::Stop(Stop::WrongCertificate),
-        Ok(Err(WsError::Http(response))) if response.status().as_u16() == 401 => return Ended::Stop(Stop::Removed),
+        Ok(Err(WsError::Http(response))) if response.status().as_u16() == 401 => {
+            return Ended::Stop(Stop::Removed);
+        }
         Ok(Err(e)) => return Ended::Retry(e.to_string()),
         Ok(Ok(ws)) => ws,
     };
@@ -270,10 +280,15 @@ async fn connect(link: &HubLink, pin: &Arc<Pin>) -> Result<Socket, WsError> {
     let address = &link.address;
     let tcp = TcpStream::connect((address.host.as_str(), address.port)).await?;
     let _ = tcp.set_nodelay(true);
-    let name = rustls::pki_types::ServerName::try_from(address.host.clone()).map_err(|e| WsError::Io(std::io::Error::other(e)))?;
-    let tls = TlsConnector::from(Arc::new(pin.client_config())).connect(name, tcp).await?;
+    let name = rustls::pki_types::ServerName::try_from(address.host.clone())
+        .map_err(|e| WsError::Io(std::io::Error::other(e)))?;
+    let tls = TlsConnector::from(Arc::new(pin.client_config()))
+        .connect(name, tcp)
+        .await?;
     let mut request = address.web_socket().into_client_request()?;
-    let bearer = format!("Bearer {}", link.token).parse().map_err(|_| WsError::Io(std::io::Error::other("bad token")))?;
+    let bearer = format!("Bearer {}", link.token)
+        .parse()
+        .map_err(|_| WsError::Io(std::io::Error::other("bad token")))?;
     request.headers_mut().insert("Authorization", bearer);
     let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE));
     let (ws, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(config)).await?;

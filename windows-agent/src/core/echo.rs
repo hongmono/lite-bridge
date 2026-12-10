@@ -12,12 +12,14 @@ const WINDOW: Duration = Duration::from_secs(3);
 
 impl EchoGuard {
     pub fn note_received(&mut self, hash: &str, now: Instant) {
-        self.received.retain(|_, at| now.duration_since(*at) < WINDOW);
+        self.received
+            .retain(|_, at| now.duration_since(*at) < WINDOW);
         self.received.insert(hash.to_string(), now);
     }
 
     pub fn is_echo(&mut self, hash: &str, now: Instant) -> bool {
-        self.received.retain(|_, at| now.duration_since(*at) < WINDOW);
+        self.received
+            .retain(|_, at| now.duration_since(*at) < WINDOW);
         self.received.contains_key(hash)
     }
 }

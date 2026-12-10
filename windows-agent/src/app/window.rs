@@ -5,11 +5,23 @@ use super::tray::Tray;
 use crate::core::keys::{PhoneAction, key_name};
 use crate::core::updates::AppVersion;
 use crate::net::hub::HubState;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Align, Color32, Layout, Pos2, Rect, RichText, Stroke, Vec2, pos2, vec2};
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 
+/// One page per sidebar entry, in sidebar order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Hub,
+    Devices,
+    Sharing,
+    Control,
+    Shortcuts,
+    App,
+}
+
 pub struct SettingsWindow {
+    page: Page,
     shared: Arc<Shared>,
     tx: UnboundedSender<Msg>,
     tray: Option<Tray>,
@@ -29,6 +41,7 @@ impl SettingsWindow {
         tx: UnboundedSender<Msg>,
     ) -> SettingsWindow {
         install_korean_font(&cc.egui_ctx);
+        install_style(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         *shared.repaint.lock().unwrap() = Some(Box::new({
             let ctx = ctx.clone();
@@ -57,6 +70,10 @@ impl SettingsWindow {
             tray,
             show,
             rename: None,
+            page: std::env::var("LITEBRIDGE_PAGE")
+                .ok()
+                .and_then(|name| Page::ALL.into_iter().find(|p| p.key() == name))
+                .unwrap_or(Page::Hub),
             screenshot: std::env::var("LITEBRIDGE_SCREENSHOT")
                 .ok()
                 .map(|path| (path, std::time::Instant::now(), 0)),
@@ -117,43 +134,452 @@ impl eframe::App for SettingsWindow {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let m = self.shared.snapshot();
-        egui::Frame::central_panel(ui.style()).show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    self.hub_section(ui, &m);
-                    if m.link.is_some() {
-                        self.devices_section(ui, &m);
-                        self.features_section(ui, &m);
-                        self.control_section(ui, &m);
-                        self.phone_shortcuts_section(ui, &m);
-                    }
-                    self.startup_section(ui, &m);
-                    self.update_section(ui, &m);
+        if m.link.is_none() && self.page.needs_link() {
+            self.page = Page::Hub;
+        }
+        egui::Panel::left("sidebar")
+            .resizable(false)
+            .exact_size(210.0)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(SIDEBAR)
+                    .inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 14 }),
+            )
+            .show(ui, |ui| self.sidebar(ui, &m));
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(CONTENT))
+            .show(ui, |ui| {
+                let bar = title_strip(ui, 46.0);
+                ui.painter().text(
+                    bar.center(),
+                    egui::Align2::CENTER_CENTER,
+                    self.page.title(),
+                    egui::FontId::proportional(15.0),
+                    TEXT,
+                );
+                window_buttons(ui, bar);
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: 24,
+                            right: 24,
+                            top: 4,
+                            bottom: 24,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            match self.page {
+                                Page::Hub => self.hub_page(ui, &m),
+                                Page::Devices => self.devices_page(ui, &m),
+                                Page::Sharing => self.sharing_page(ui, &m),
+                                Page::Control => self.control_page(ui, &m),
+                                Page::Shortcuts => self.shortcuts_page(ui, &m),
+                                Page::App => self.app_page(ui, &m),
+                            }
+                        });
                 });
-        });
+            });
+        // Borderless, so draw the window's edge.
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("edge")))
+            .rect_stroke(
+                ctx.content_rect(),
+                0.0,
+                Stroke::new(1.0, Color32::from_rgb(0xc8, 0xc8, 0xce)),
+                egui::StrokeKind::Inside,
+            );
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).strong().size(15.0));
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        body(ui);
+/// A strip of the custom title bar: dragging it moves the window.
+fn title_strip(ui: &mut egui::Ui, height: f32) -> Rect {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click_and_drag());
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    rect
+}
+
+/// Minimize and close at the bar's right end, drawn the way Windows draws them.
+fn window_buttons(ui: &mut egui::Ui, bar: Rect) {
+    let size = vec2(46.0, 32.0);
+    let close = Rect::from_min_size(pos2(bar.right() - size.x, bar.top()), size);
+    let minimize = close.translate(vec2(-size.x, 0.0));
+    for (rect, is_close) in [(minimize, false), (close, true)] {
+        let response = ui
+            .interact(rect, ui.scope_id().with(("window-button", is_close)), egui::Sense::click())
+            .on_hover_text(if is_close { "닫기" } else { "최소화" });
+        let painter = ui.painter();
+        let fg = if response.hovered() {
+            let fill = if is_close { Color32::from_rgb(0xc4, 0x2b, 0x1c) } else { SELECTED };
+            painter.rect_filled(rect, 0.0, fill);
+            if is_close { Color32::WHITE } else { TEXT }
+        } else {
+            TEXT
+        };
+        let c = rect.center();
+        let stroke = Stroke::new(1.0, fg);
+        if is_close {
+            painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
+            painter.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
+        } else {
+            painter.hline((c.x - 5.0)..=(c.x + 5.0), c.y, stroke);
+        }
+        if response.clicked() {
+            ui.ctx().send_viewport_cmd(if is_close {
+                egui::ViewportCommand::Close
+            } else {
+                egui::ViewportCommand::Minimized(true)
+            });
+        }
+    }
+}
+
+const SIDEBAR: Color32 = Color32::from_rgb(0xee, 0xee, 0xf1);
+const CONTENT: Color32 = Color32::from_rgb(0xf8, 0xf8, 0xfa);
+const LINE: Color32 = Color32::from_rgb(0xe5, 0xe5, 0xea);
+const SELECTED: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xe2);
+const TEXT: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1f);
+const WEAK: Color32 = Color32::from_rgb(0x86, 0x86, 0x8b);
+const ACCENT: Color32 = Color32::from_rgb(0x0a, 0x64, 0xd6);
+const GREEN: Color32 = Color32::from_rgb(0x34, 0xa8, 0x53);
+const RED: Color32 = Color32::from_rgb(0xd0, 0x45, 0x3a);
+const AMBER: Color32 = Color32::from_rgb(0xe0, 0xa0, 0x20);
+
+impl Page {
+    const ALL: [Page; 6] = [
+        Page::Hub,
+        Page::Devices,
+        Page::Sharing,
+        Page::Control,
+        Page::Shortcuts,
+        Page::App,
+    ];
+    const GROUPS: [(Option<&'static str>, &'static [Page]); 3] = [
+        (None, &[Page::Hub, Page::Devices]),
+        (Some("기능"), &[Page::Sharing, Page::Control, Page::Shortcuts]),
+        (Some("앱"), &[Page::App]),
+    ];
+
+    /// The LITEBRIDGE_PAGE name, for screenshots of one page.
+    fn key(self) -> &'static str {
+        match self {
+            Page::Hub => "hub",
+            Page::Devices => "devices",
+            Page::Sharing => "sharing",
+            Page::Control => "control",
+            Page::Shortcuts => "shortcuts",
+            Page::App => "app",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Hub => "허브",
+            Page::Devices => "기기",
+            Page::Sharing => "공유",
+            Page::Control => "휴대폰 조작",
+            Page::Shortcuts => "휴대폰 단축키",
+            Page::App => "시작·업데이트",
+        }
+    }
+
+    fn color(self) -> Color32 {
+        match self {
+            Page::Hub => Color32::from_rgb(0x34, 0x78, 0xf6),
+            Page::Devices => Color32::from_rgb(0x30, 0xb0, 0xc7),
+            Page::Sharing => Color32::from_rgb(0x34, 0xc7, 0x59),
+            Page::Control => Color32::from_rgb(0xff, 0x95, 0x00),
+            Page::Shortcuts => Color32::from_rgb(0xaf, 0x52, 0xde),
+            Page::App => Color32::from_rgb(0x8e, 0x8e, 0x93),
+        }
+    }
+
+    fn needs_link(self) -> bool {
+        !matches!(self, Page::Hub | Page::App)
+    }
+
+    /// A small white line drawing in the page's colored square.
+    fn draw_glyph(self, painter: &egui::Painter, square: Rect, color: Color32) {
+        let c = square.center();
+        let stroke = Stroke::new(1.6, color);
+        let at = |x: f32, y: f32| c + vec2(x, y);
+        let outline = |rect: Rect, radius: f32| {
+            painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Middle);
+        };
+        match self {
+            Page::Hub => {
+                for y in [-3.5, 3.5] {
+                    outline(Rect::from_center_size(at(0.0, y), vec2(13.0, 5.5)), 1.5);
+                    painter.circle_filled(at(-3.5, y), 1.0, color);
+                }
+            }
+            Page::Devices => {
+                outline(Rect::from_center_size(c, vec2(9.0, 15.0)), 2.0);
+                painter.circle_filled(at(0.0, 5.0), 0.9, color);
+            }
+            Page::Sharing => {
+                outline(Rect::from_center_size(at(-2.0, -2.0), vec2(8.0, 10.0)), 1.5);
+                painter.rect_filled(
+                    Rect::from_center_size(at(2.0, 2.0), vec2(8.0, 10.0)),
+                    1.5,
+                    color,
+                );
+            }
+            Page::Control => {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![at(-4.0, -7.0), at(-4.0, 6.0), at(5.0, 1.5)],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+            Page::Shortcuts => {
+                outline(Rect::from_center_size(c, vec2(16.0, 11.0)), 2.0);
+                for x in [-4.0, 0.0, 4.0] {
+                    painter.circle_filled(at(x, -1.8), 0.9, color);
+                }
+                painter.line_segment([at(-3.5, 2.5), at(3.5, 2.5)], stroke);
+            }
+            Page::App => {
+                painter.circle_stroke(c, 6.0, stroke);
+                painter.circle_filled(c, 2.2, color);
+            }
+        }
+    }
+}
+
+/// A light, rounded look in the spirit of the system settings apps.
+fn install_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Light);
+    ctx.style_mut_of(egui::Theme::Light, |style| {
+        use egui::{FontId, TextStyle};
+        style.text_styles = [
+            (TextStyle::Heading, FontId::proportional(20.0)),
+            (TextStyle::Body, FontId::proportional(14.0)),
+            (TextStyle::Button, FontId::proportional(13.5)),
+            (TextStyle::Small, FontId::proportional(12.0)),
+            (TextStyle::Monospace, FontId::monospace(13.0)),
+        ]
+        .into();
+        style.spacing.item_spacing = vec2(8.0, 6.0);
+        style.spacing.button_padding = vec2(12.0, 4.0);
+        style.spacing.interact_size.y = 26.0;
+        let v = &mut style.visuals;
+        v.panel_fill = CONTENT;
+        v.window_fill = Color32::WHITE;
+        v.extreme_bg_color = Color32::from_rgb(0xf1, 0xf1, 0xf4);
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.35);
+        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        v.widgets.noninteractive.fg_stroke.color = TEXT;
+        v.widgets.noninteractive.bg_stroke.color = LINE;
+        for (widget, fill) in [
+            (&mut v.widgets.inactive, Color32::from_rgb(0xe9, 0xe9, 0xed)),
+            (&mut v.widgets.hovered, Color32::from_rgb(0xde, 0xde, 0xe3)),
+            (&mut v.widgets.active, Color32::from_rgb(0xd2, 0xd2, 0xd8)),
+            (&mut v.widgets.open, Color32::from_rgb(0xde, 0xde, 0xe3)),
+        ] {
+            widget.corner_radius = 8.into();
+            widget.weak_bg_fill = fill;
+            widget.bg_fill = fill;
+            widget.bg_stroke = Stroke::NONE;
+            widget.expansion = 0.0;
+            widget.fg_stroke.color = TEXT;
+        }
     });
 }
 
-fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.label(RichText::new(text).small().weak());
+fn state_color(m: &Model) -> Color32 {
+    match m.state {
+        HubState::Connected { .. } => GREEN,
+        HubState::Stopped(_) => RED,
+        HubState::NotConfigured => Color32::GRAY,
+        _ => AMBER,
+    }
+}
+
+/// An iOS-style switch.
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 22.0), egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(response.id, *on);
+    let off = Color32::from_rgb(0xd5, 0xd5, 0xda);
+    let fill = if *on { ACCENT } else { off };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 11.0, fill);
+    let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
+    painter.circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A white rounded card of rows divided by hairlines.
+fn card(ui: &mut egui::Ui, body: impl FnOnce(&mut Rows)) {
+    egui::Frame::new()
+        .fill(Color32::WHITE)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(16, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            body(&mut Rows { ui, count: 0 });
+        });
+}
+
+struct Rows<'a> {
+    ui: &'a mut egui::Ui,
+    count: usize,
+}
+
+impl Rows<'_> {
+    fn divider(&mut self) {
+        if self.count > 0 {
+            let x = self.ui.max_rect().x_range();
+            let y = self.ui.cursor().top();
+            self.ui.painter().hline(x, y, Stroke::new(1.0, LINE));
+        }
+        self.count += 1;
+    }
+
+    /// Title (and hint) on the left, the control on the right.
+    fn row(&mut self, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+        self.divider();
+        let ui = &mut *self.ui;
+        let width = ui.available_width();
+        ui.add_space(10.0);
+        // The text decides the row's height; the control is centered on it.
+        let left = ui
+            .scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.set_max_width(width * 0.55);
+                ui.label(RichText::new(title).color(TEXT));
+                if let Some(hint) = hint {
+                    ui.label(RichText::new(hint).small().color(WEAK));
+                }
+            })
+            .response
+            .rect;
+        // At least a control's height, so egui centers rather than top-aligns it.
+        let height = left.height().max(ui.spacing().interact_size.y);
+        let right = Rect::from_x_y_ranges(
+            left.right()..=ui.max_rect().right(),
+            (left.center().y - height / 2.0)..=(left.center().y + height / 2.0),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(right)
+                .layout(Layout::right_to_left(Align::Center)),
+            control,
+        );
+        ui.add_space(10.0);
+    }
+
+    /// A row with its own layout.
+    fn free(&mut self, body: impl FnOnce(&mut egui::Ui)) {
+        self.divider();
+        self.ui.add_space(12.0);
+        self.ui.spacing_mut().item_spacing.y = 6.0;
+        body(self.ui);
+        self.ui.spacing_mut().item_spacing.y = 0.0;
+        self.ui.add_space(12.0);
+    }
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(20.0);
+    ui.label(RichText::new(text).strong().color(TEXT));
+    ui.add_space(6.0);
+}
+
+fn footnote(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.add_space(6.0);
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(6, 0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(WEAK));
+        });
 }
 
 fn problem(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.label(RichText::new(text).color(Color32::from_rgb(0xd0, 0x45, 0x3a)));
+    ui.add_space(6.0);
+    ui.label(RichText::new(text).color(RED));
 }
 
 impl SettingsWindow {
+    fn sidebar(&mut self, ui: &mut egui::Ui, m: &Model) {
+        let bar = title_strip(ui, 32.0);
+        ui.painter().text(
+            pos2(bar.left() + 8.0, bar.center().y),
+            egui::Align2::LEFT_CENTER,
+            "LiteBridge",
+            egui::FontId::proportional(13.0),
+            WEAK,
+        );
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (title, pages) in Page::GROUPS {
+            if let Some(title) = title {
+                ui.add_space(14.0);
+                ui.label(RichText::new(title).small().color(WEAK));
+                ui.add_space(2.0);
+            }
+            for &page in pages {
+                let enabled = !page.needs_link() || m.link.is_some();
+                if self.sidebar_item(ui, page, enabled).clicked() {
+                    self.page = page;
+                }
+            }
+        }
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            let text = match &m.controlling {
+                Some(phone) => format!("{} 조작 중", phone.label),
+                None => match m.state {
+                    HubState::Connected { .. } => "허브에 연결됨".into(),
+                    HubState::NotConfigured => "허브 없음".into(),
+                    HubState::Stopped(_) => "연결 중지됨".into(),
+                    _ => "연결하는 중".into(),
+                },
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("●").color(state_color(m)));
+                ui.label(RichText::new(text).small().color(WEAK))
+                    .on_hover_text(m.status_text());
+            });
+        });
+    }
+
+    fn sidebar_item(&self, ui: &mut egui::Ui, page: Page, enabled: bool) -> egui::Response {
+        let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+        let painter = ui.painter();
+        if self.page == page {
+            painter.rect_filled(rect, 8.0, SELECTED);
+        } else if enabled && response.hovered() {
+            painter.rect_filled(rect, 8.0, SELECTED.gamma_multiply(0.5));
+        }
+        let fade = if enabled { 1.0 } else { 0.35 };
+        let square = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(24.0));
+        painter.rect_filled(square, 6.0, page.color().gamma_multiply(fade));
+        page.draw_glyph(painter, square, Color32::WHITE);
+        painter.text(
+            Pos2::new(square.right() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            page.title(),
+            egui::FontId::proportional(14.0),
+            TEXT.gamma_multiply(fade),
+        );
+        if enabled {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            response.on_hover_text("먼저 허브에 연결하세요")
+        }
+    }
+
     fn screenshot_script(&mut self, ctx: &egui::Context) {
         let Some((path, started, step)) = &mut self.screenshot else {
             return;
@@ -197,121 +623,113 @@ impl SettingsWindow {
         }
     }
 
-    fn hub_section(&mut self, ui: &mut egui::Ui, m: &Model) {
-        section(ui, "허브", |ui| {
-            let Some(link) = &m.link else {
-                ui.label("허브의 Tailscale 주소를 넣고 연결하세요. 포트를 생략하면 18420입니다.");
-                egui::Grid::new("enroll").num_columns(2).show(ui, |ui| {
-                    ui.label("허브 주소");
+    fn hub_page(&mut self, ui: &mut egui::Ui, m: &Model) {
+        let Some(link) = &m.link else {
+            footnote(ui, "허브의 Tailscale 주소를 넣고 연결하세요.");
+            ui.add_space(8.0);
+            card(ui, |rows| {
+                rows.row("허브 주소", Some("포트를 생략하면 18420"), |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.address)
                             .hint_text("100.x.y.z 또는 hub.tailnet.ts.net")
-                            .desired_width(260.0),
+                            .desired_width(230.0),
                     );
-                    ui.end_row();
-                    ui.label("이 PC의 이름");
-                    ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(260.0));
-                    ui.end_row();
                 });
-                ui.horizontal(|ui| {
-                    let connect = ui.add_enabled(
-                        !m.enrolling && !self.address.trim().is_empty(),
-                        egui::Button::new("연결"),
-                    );
-                    if connect.clicked() {
-                        self.send(Action::Enroll {
-                            address: self.address.clone(),
-                            name: self.name.clone(),
-                        });
-                    }
-                    if m.enrolling {
-                        ui.spinner();
-                    }
+                rows.row("이 PC의 이름", None, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(230.0));
                 });
-                if let Some(error) = &m.enroll_error {
-                    problem(ui, error);
+            });
+            ui.add_space(12.0);
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(vec2(width, 28.0), Layout::right_to_left(Align::Center), |ui| {
+                let connect = ui.add_enabled(
+                    !m.enrolling && !self.address.trim().is_empty(),
+                    egui::Button::new(RichText::new("연결").color(Color32::WHITE)).fill(ACCENT),
+                );
+                if connect.clicked() {
+                    self.send(Action::Enroll {
+                        address: self.address.clone(),
+                        name: self.name.clone(),
+                    });
                 }
-                return;
-            };
-            let (dot, color) = match m.state {
-                HubState::Connected { .. } => ("●", Color32::from_rgb(0x34, 0xa8, 0x53)),
-                HubState::Stopped(_) => ("●", Color32::from_rgb(0xd0, 0x45, 0x3a)),
-                _ => ("●", Color32::from_rgb(0xe0, 0xa0, 0x20)),
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(dot).color(color));
+                if m.enrolling {
+                    ui.spinner();
+                }
+            });
+            if let Some(error) = &m.enroll_error {
+                problem(ui, error);
+            }
+            return;
+        };
+        card(ui, |rows| {
+            rows.row("상태", None, |ui| {
                 ui.label(m.status_text());
+                ui.label(RichText::new("●").color(state_color(m)));
             });
-            egui::Grid::new("hub").num_columns(2).show(ui, |ui| {
-                ui.label("주소");
+            rows.row("주소", None, |ui| {
                 ui.label(link.address.display());
-                ui.end_row();
-                ui.label("이 PC의 이름");
-                let current = m
-                    .this_device()
-                    .map(|d| d.label.clone())
-                    .unwrap_or_else(|| link.device_id.clone());
-                ui.horizontal(|ui| match &mut self.rename {
-                    Some(text) => {
-                        let field = ui.add(egui::TextEdit::singleline(text).desired_width(180.0));
-                        let save = ui.button("저장").clicked()
-                            || (field.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                        if save {
-                            let label = text.clone();
-                            self.rename = None;
-                            self.send(Action::Rename(label));
-                        } else if ui.button("취소").clicked() {
-                            self.rename = None;
-                        }
+            });
+            let current = m
+                .this_device()
+                .map(|d| d.label.clone())
+                .unwrap_or_else(|| link.device_id.clone());
+            rows.row("이 PC의 이름", None, |ui| match &mut self.rename {
+                Some(text) => {
+                    let cancel = ui.button("취소").clicked();
+                    let save = ui.button("저장").clicked();
+                    let field = ui.add(egui::TextEdit::singleline(text).desired_width(170.0));
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if save || enter {
+                        let label = text.clone();
+                        self.rename = None;
+                        let _ = self.tx.send(Msg::Ui(Action::Rename(label)));
+                    } else if cancel {
+                        self.rename = None;
                     }
-                    None => {
-                        ui.label(&current);
-                        if ui
-                            .add_enabled(
-                                matches!(m.state, HubState::Connected { .. }),
-                                egui::Button::new("이름 바꾸기"),
-                            )
-                            .clicked()
-                        {
-                            self.rename = Some(current.clone());
-                        }
+                }
+                None => {
+                    let connected = matches!(m.state, HubState::Connected { .. });
+                    if ui.add_enabled(connected, egui::Button::new("이름 바꾸기")).clicked() {
+                        self.rename = Some(current.clone());
+                    }
+                    ui.label(&current);
+                }
+            });
+            rows.row(
+                "인증서 지문",
+                Some("허브 로그의 certificate fingerprint 앞부분과 같은지 확인하세요"),
+                |ui| {
+                    let short: Vec<String> = link
+                        .fingerprint
+                        .as_bytes()
+                        .chunks(4)
+                        .take(4)
+                        .map(|c| String::from_utf8_lossy(c).into_owned())
+                        .collect();
+                    ui.label(RichText::new(short.join(" ")).monospace())
+                        .on_hover_text(&link.fingerprint);
+                },
+            );
+        });
+        heading(ui, "연결");
+        card(ui, |rows| {
+            if matches!(m.state, HubState::Waiting { .. }) {
+                rows.row("지금 다시 연결", Some("재시도 시간을 기다리지 않습니다"), |ui| {
+                    if ui.button("다시 연결").clicked() {
+                        self.send(Action::Reconnect);
                     }
                 });
-                ui.end_row();
-                ui.label("인증서 지문");
-                let short: Vec<String> = link
-                    .fingerprint
-                    .as_bytes()
-                    .chunks(4)
-                    .take(4)
-                    .map(|c| String::from_utf8_lossy(c).into_owned())
-                    .collect();
-                ui.label(RichText::new(short.join(" ")).monospace())
-                    .on_hover_text(&link.fingerprint);
-                ui.end_row();
-            });
-            muted(
-                ui,
-                "지문이 허브 로그의 certificate fingerprint 앞부분과 같은지 한 번 확인하세요.",
-            );
-            ui.horizontal(|ui| {
-                if matches!(m.state, HubState::Waiting { .. })
-                    && ui.button("지금 다시 연결").clicked()
-                {
-                    self.send(Action::Reconnect);
-                }
-                if ui
-                    .button("연결 해제")
-                    .on_hover_text("허브에서 이 PC를 지우고 토큰을 잊습니다")
-                    .clicked()
-                {
-                    self.address = link.address.display();
-                    self.send(Action::Forget);
-                }
-                if let HubState::Stopped(_) = m.state
-                    && ui.button("다시 등록").clicked()
-                {
+            }
+            if let HubState::Stopped(_) = m.state {
+                rows.row("다시 등록", Some("이 허브에 새로 등록합니다"), |ui| {
+                    if ui.button("다시 등록").clicked() {
+                        self.address = link.address.display();
+                        self.send(Action::Forget);
+                    }
+                });
+            }
+            rows.row("연결 해제", Some("허브에서 이 PC를 지우고 토큰을 잊습니다"), |ui| {
+                if ui.button(RichText::new("연결 해제").color(RED)).clicked() {
                     self.address = link.address.display();
                     self.send(Action::Forget);
                 }
@@ -319,67 +737,74 @@ impl SettingsWindow {
         });
     }
 
-    fn devices_section(&mut self, ui: &mut egui::Ui, m: &Model) {
-        section(ui, "허브에 등록된 기기", |ui| {
-            let others = m.other_devices();
+    fn devices_page(&mut self, ui: &mut egui::Ui, m: &Model) {
+        let others = m.other_devices();
+        card(ui, |rows| {
             if others.is_empty() {
-                muted(
-                    ui,
-                    if m.devices.is_empty() {
-                        "허브에 연결되면 기기 목록이 보입니다."
-                    } else {
-                        "아직 다른 기기가 없습니다. 휴대폰 앱에서 같은 허브 주소로 연결하세요."
-                    },
-                );
+                rows.free(|ui| {
+                    ui.label(
+                        RichText::new(if m.devices.is_empty() {
+                            "허브에 연결되면 기기 목록이 보입니다."
+                        } else {
+                            "아직 다른 기기가 없습니다. 휴대폰 앱에서 같은 허브 주소로 연결하세요."
+                        })
+                        .color(WEAK),
+                    );
+                });
             }
             for device in others {
-                ui.horizontal(|ui| {
-                    let color = if device.online {
-                        Color32::from_rgb(0x34, 0xa8, 0x53)
-                    } else {
-                        Color32::GRAY
-                    };
+                let kind = match device.platform.as_str() {
+                    "android" => "휴대폰",
+                    "windows" => "PC",
+                    _ => "Mac",
+                };
+                let state = if device.online { "연결됨" } else { "오프라인" };
+                rows.row(&device.label, Some(&format!("{kind} · {state}")), |ui| {
+                    if ui
+                        .button("삭제")
+                        .on_hover_text("허브에서 이 기기를 지웁니다. 바로 연결이 끊깁니다")
+                        .clicked()
+                    {
+                        self.send(Action::Remove(device.id.clone()));
+                    }
+                    let color = if device.online { GREEN } else { Color32::GRAY };
                     ui.label(RichText::new("●").color(color));
-                    let kind = match device.platform.as_str() {
-                        "android" => "휴대폰",
-                        "windows" => "PC",
-                        _ => "Mac",
-                    };
-                    ui.label(format!("{} · {kind}", device.label));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("삭제")
-                            .on_hover_text("허브에서 이 기기를 지웁니다. 바로 연결이 끊깁니다")
-                            .clicked()
-                        {
-                            self.send(Action::Remove(device.id.clone()));
-                        }
-                    });
                 });
             }
         });
     }
 
-    fn features_section(&mut self, ui: &mut egui::Ui, m: &Model) {
-        section(ui, "기능", |ui| {
-            let mut features = m.prefs.features;
-            ui.checkbox(&mut features.text, "텍스트 공유");
-            ui.checkbox(&mut features.files, "이미지·파일 공유");
-            ui.checkbox(&mut features.otp, "휴대폰 인증번호 받기");
-            ui.checkbox(&mut features.notifications, "받았을 때 알림 보기");
-            if features != m.prefs.features {
-                self.send(Action::SetFeatures(features));
-            }
-            muted(
-                ui,
-                "끄면 보내기와 받기를 둘 다 멈춥니다. 받은 파일은 다운로드\\LiteBridge에 저장됩니다.",
-            );
-            if ui.button("받은 파일 폴더 열기").clicked() {
-                self.send(Action::OpenDownloads);
-            }
+    fn sharing_page(&mut self, ui: &mut egui::Ui, m: &Model) {
+        let mut features = m.prefs.features;
+        card(ui, |rows| {
+            rows.row("텍스트 공유", Some("복사한 글을 다른 기기로 보냅니다"), |ui| {
+                toggle(ui, &mut features.text);
+            });
+            rows.row("이미지·파일 공유", Some("복사한 이미지와 파일을 보냅니다"), |ui| {
+                toggle(ui, &mut features.files);
+            });
+            rows.row("휴대폰 인증번호 받기", Some("문자로 온 인증번호를 클립보드에 넣습니다"), |ui| {
+                toggle(ui, &mut features.otp);
+            });
+            rows.row("받았을 때 알림 보기", None, |ui| {
+                toggle(ui, &mut features.notifications);
+            });
+        });
+        if features != m.prefs.features {
+            self.send(Action::SetFeatures(features));
+        }
+        footnote(ui, "끄면 보내기와 받기를 둘 다 멈춥니다.");
+        heading(ui, "받은 파일");
+        card(ui, |rows| {
+            rows.row("저장 위치", Some("다운로드\\LiteBridge"), |ui| {
+                if ui.button("폴더 열기").clicked() {
+                    self.send(Action::OpenDownloads);
+                }
+            });
         });
     }
 
+    /// A shortcut chip: click to record a new one, click again to cancel.
     fn record_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -388,23 +813,23 @@ impl SettingsWindow {
         current: String,
     ) {
         if m.recording == Some(target) {
-            ui.label(RichText::new("쓸 키를 누르세요 (Esc 취소)").italics());
-            if ui.small_button("취소").clicked() {
+            let waiting = egui::Button::new(RichText::new("키를 누르세요…").italics()).selected(true);
+            if ui.add(waiting).on_hover_text("Esc나 다시 누르면 취소").clicked() {
                 self.send(Action::CancelRecord);
             }
-        } else {
-            ui.label(RichText::new(current).monospace());
-            if ui.small_button("변경").clicked() {
-                self.send(Action::Record(target));
-            }
+        } else if ui
+            .button(RichText::new(current).monospace())
+            .on_hover_text("눌러서 바꾸기")
+            .clicked()
+        {
+            self.send(Action::Record(target));
         }
     }
 
-    fn control_section(&mut self, ui: &mut egui::Ui, m: &Model) {
-        section(ui, "휴대폰 조작", |ui| {
-            let phones = m.phones();
-            egui::Grid::new("control").num_columns(2).show(ui, |ui| {
-                ui.label("조작할 휴대폰");
+    fn control_page(&mut self, ui: &mut egui::Ui, m: &Model) {
+        let phones = m.phones();
+        card(ui, |rows| {
+            rows.row("조작할 휴대폰", None, |ui| {
                 let selected = match &m.prefs.control_target {
                     Some(id) => phones
                         .iter()
@@ -417,10 +842,7 @@ impl SettingsWindow {
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(
-                                m.prefs.control_target.is_none(),
-                                "자동 (먼저 연결된 휴대폰)",
-                            )
+                            .selectable_label(m.prefs.control_target.is_none(), "자동 (먼저 연결된 휴대폰)")
                             .clicked()
                         {
                             self.send(Action::SetPreferredTarget(None));
@@ -431,149 +853,118 @@ impl SettingsWindow {
                             } else {
                                 format!("{} (오프라인)", phone.label)
                             };
-                            if ui
-                                .selectable_label(
-                                    m.prefs.control_target.as_ref() == Some(&phone.id),
-                                    label,
-                                )
-                                .clicked()
-                            {
+                            let chosen = m.prefs.control_target.as_ref() == Some(&phone.id);
+                            if ui.selectable_label(chosen, label).clicked() {
                                 self.send(Action::SetPreferredTarget(Some(phone.id.clone())));
                             }
                         }
                     });
-                ui.end_row();
-                ui.label("조작 전환 단축키");
-                ui.horizontal(|ui| {
-                    self.record_button(
-                        ui,
-                        m,
-                        RecordTarget::Toggle,
-                        m.prefs.toggle_shortcut.display(),
-                    )
-                });
-                ui.end_row();
-                ui.label("한영 전환 키");
-                ui.horizontal(|ui| {
-                    self.record_button(
-                        ui,
-                        m,
-                        RecordTarget::Language,
-                        key_name(m.prefs.language_key),
-                    )
-                });
-                ui.end_row();
             });
-            if let Some(error) = m.hotkey_error.as_ref().or(m.shortcut_error.as_ref()) {
-                problem(ui, error);
-            }
-            muted(
-                ui,
-                "조작 중에는 Ctrl·Alt·Shift가 휴대폰에서도 같은 뜻이고, Windows 키는 휴대폰의 Meta입니다. 한/영 키와 Win+Space는 휴대폰 키보드의 한영 전환이 됩니다. 마우스 왼쪽·오른쪽 버튼을 함께 눌러도 PC로 돌아옵니다.",
-            );
-            let mut udp = m.prefs.udp_input;
-            if ui.checkbox(&mut udp, "마우스 이동을 UDP로 보내기").on_hover_text("모바일 망에서 늦은 패킷이 뒤 패킷을 붙잡지 않게 합니다. 허브의 UDP가 막혀 있으면 자동으로 WebSocket을 씁니다").changed() {
-                self.send(Action::SetUdp(udp));
-            }
-            ui.horizontal(|ui| match &m.controlling {
-                Some(phone) => {
-                    if ui.button(format!("{} 조작 끝내기", phone.label)).clicked() {
-                        self.send(Action::ToggleControl);
+            rows.row("조작 전환 단축키", Some("PC와 휴대폰 사이를 오갑니다"), |ui| {
+                self.record_button(ui, m, RecordTarget::Toggle, m.prefs.toggle_shortcut.display());
+            });
+            rows.row("한영 전환 키", Some("휴대폰 키보드의 한영을 바꿉니다"), |ui| {
+                self.record_button(ui, m, RecordTarget::Language, key_name(m.prefs.language_key));
+            });
+            rows.row(
+                "마우스 이동을 UDP로 보내기",
+                Some("허브의 UDP가 막혀 있으면 WebSocket을 씁니다"),
+                |ui| {
+                    let mut udp = m.prefs.udp_input;
+                    if toggle(ui, &mut udp).changed() {
+                        self.send(Action::SetUdp(udp));
                     }
+                },
+            );
+        });
+        if let Some(error) = m.hotkey_error.as_ref().or(m.shortcut_error.as_ref()) {
+            problem(ui, error);
+        }
+        footnote(
+            ui,
+            "조작 중에는 Ctrl·Alt·Shift가 휴대폰에서도 같은 뜻이고, Windows 키는 휴대폰의 Meta입니다. 한/영 키와 Win+Space는 휴대폰의 한영 전환이 됩니다. 마우스 왼쪽·오른쪽 버튼을 함께 눌러도 PC로 돌아옵니다.",
+        );
+        heading(ui, "지금 조작");
+        card(ui, |rows| {
+            let target = m.control_target();
+            let title = match (&m.controlling, &target) {
+                (Some(phone), _) => format!("{} 조작 중", phone.label),
+                (None, Some(phone)) => phone.label.clone(),
+                (None, None) => "연결된 휴대폰 없음".into(),
+            };
+            let latency = m.latency_summary();
+            rows.row(&title, latency.as_deref(), |ui| {
+                let (label, enabled) = match &m.controlling {
+                    Some(_) => ("조작 끝내기", true),
+                    None => ("조작하기", target.is_some()),
+                };
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    self.send(Action::ToggleControl);
                 }
-                None => {
-                    let target = m.control_target();
-                    let label = target
-                        .as_ref()
-                        .map(|t| format!("{} 조작하기", t.label))
-                        .unwrap_or_else(|| "조작할 휴대폰이 연결되어 있지 않음".into());
-                    if ui
-                        .add_enabled(target.is_some(), egui::Button::new(label))
-                        .clicked()
+            });
+        });
+        if let Some(error) = &m.control_error {
+            problem(ui, error);
+        }
+    }
+
+    fn shortcuts_page(&mut self, ui: &mut egui::Ui, m: &Model) {
+        card(ui, |rows| {
+            for action in PhoneAction::ALL {
+                rows.row(action.title(), None, |ui| {
+                    let target = RecordTarget::Phone(action);
+                    let bound = m.prefs.phone_shortcuts.get(&action);
+                    if bound.is_some()
+                        && m.recording != Some(target)
+                        && ui.small_button("×").on_hover_text("지우기").clicked()
                     {
-                        self.send(Action::ToggleControl);
+                        self.send(Action::Unbind(action));
                     }
+                    let current = bound.map(|s| s.display()).unwrap_or_else(|| "없음".into());
+                    self.record_button(ui, m, target, current);
+                });
+            }
+        });
+        footnote(ui, "조작하는 동안에만 쓰이고, 그 키는 휴대폰에 보내지 않습니다.");
+    }
+
+    fn app_page(&mut self, ui: &mut egui::Ui, m: &Model) {
+        card(ui, |rows| {
+            rows.row(
+                "로그인할 때 자동 실행",
+                Some("창을 닫아도 알림 영역 아이콘으로 계속 동작합니다"),
+                |ui| {
+                    let mut autostart = m.autostart;
+                    if toggle(ui, &mut autostart).changed() {
+                        self.send(Action::SetAutostart(autostart));
+                    }
+                },
+            );
+        });
+        footnote(ui, "끝내려면 알림 영역 아이콘 메뉴의 LiteBridge 종료를 누르세요.");
+        heading(ui, "업데이트");
+        card(ui, |rows| {
+            rows.row("현재 버전", None, |ui| {
+                ui.label(AppVersion::current().to_string());
+            });
+            rows.row("자동으로 확인", Some("12시간마다 새 버전을 확인합니다"), |ui| {
+                let mut auto = m.prefs.auto_update;
+                if toggle(ui, &mut auto).changed() {
+                    self.send(Action::SetAutoUpdate(auto));
                 }
             });
-            if let Some(error) = &m.control_error {
-                problem(ui, error);
-            }
-            if let Some(latency) = m.latency_summary() {
-                muted(ui, latency);
-            }
-        });
-    }
-
-    fn phone_shortcuts_section(&mut self, ui: &mut egui::Ui, m: &Model) {
-        section(ui, "휴대폰 단축키", |ui| {
-            muted(
-                ui,
-                "조작하는 동안에만 쓰이고, 그 키는 휴대폰에 보내지 않습니다.",
-            );
-            egui::Grid::new("phone-shortcuts")
-                .num_columns(2)
-                .striped(true)
-                .show(ui, |ui| {
-                    for action in PhoneAction::ALL {
-                        ui.label(action.title());
-                        ui.horizontal(|ui| {
-                            let current = m
-                                .prefs
-                                .phone_shortcuts
-                                .get(&action)
-                                .map(|s| s.display())
-                                .unwrap_or_else(|| "없음".into());
-                            self.record_button(ui, m, RecordTarget::Phone(action), current);
-                            if m.prefs.phone_shortcuts.contains_key(&action)
-                                && m.recording != Some(RecordTarget::Phone(action))
-                                && ui.small_button("지우기").clicked()
-                            {
-                                self.send(Action::Unbind(action));
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
-        });
-    }
-
-    fn startup_section(&mut self, ui: &mut egui::Ui, m: &Model) {
-        section(ui, "시작", |ui| {
-            let mut autostart = m.autostart;
-            if ui
-                .checkbox(&mut autostart, "Windows에 로그인할 때 자동 실행")
-                .changed()
-            {
-                self.send(Action::SetAutostart(autostart));
-            }
-            muted(
-                ui,
-                "창을 닫아도 알림 영역 아이콘으로 계속 동작합니다. 끝내려면 아이콘 메뉴의 LiteBridge 종료를 누르세요.",
-            );
-        });
-    }
-
-    fn update_section(&mut self, ui: &mut egui::Ui, m: &Model) {
-        section(ui, "업데이트", |ui| {
-            ui.label(format!("현재 버전 {}", AppVersion::current()));
-            let mut auto = m.prefs.auto_update;
-            if ui.checkbox(&mut auto, "12시간마다 새 버전 확인").changed() {
-                self.send(Action::SetAutoUpdate(auto));
-            }
-            ui.horizontal(|ui| {
+            let status = (!m.update_status.is_empty()).then_some(m.update_status.as_str());
+            rows.row("새 버전 확인", status, |ui| {
+                if m.update.is_some() && ui.button("릴리스 페이지").clicked() {
+                    self.send(Action::OpenUpdatePage);
+                }
                 if ui.button("지금 확인").clicked() {
                     self.send(Action::CheckUpdate);
                 }
-                if m.update.is_some() && ui.button("릴리스 페이지 열기").clicked() {
-                    self.send(Action::OpenUpdatePage);
-                }
             });
-            if !m.update_status.is_empty() {
-                muted(ui, &m.update_status);
-            }
-            if let Some(summary) = m.update.as_ref().and_then(|u| u.summary.as_ref()) {
-                muted(ui, summary);
-            }
         });
+        if let Some(summary) = m.update.as_ref().and_then(|u| u.summary.as_ref()) {
+            footnote(ui, summary);
+        }
     }
 }

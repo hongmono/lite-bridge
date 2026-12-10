@@ -264,7 +264,7 @@ Android는 화면 앞에 있는 앱과 키보드에게만 클립보드를 읽게
 
 앱의 업데이트는 최신 릴리스에서 `.dmg`와 `.apk`로 끝나는 첫 파일을 받고, Windows 앱은 `.exe` 파일이 있을 때만 알립니다. DMG 안의 앱 이름은 `LiteBridge.app`이어야 하고, 태그(`v0.4.0`)와 앱 버전이 같아야 Mac이 설치합니다. 버전을 올릴 때는 `LITEBRIDGE_VERSION`, `android-agent/app/build.gradle.kts`의 `versionName`·`versionCode`, `windows-agent/Cargo.toml`의 `version`을 함께 올립니다.
 
-Windows 앱은 macOS에서도 빌드하고 실행됩니다(`cd windows-agent && cargo run`). 키보드·마우스 조작만 빠지며, 디버그 빌드는 `LiteBridge-dev` 폴더를 따로 씁니다. `LITEBRIDGE_SCREENSHOT=<png 경로>`를 주면 3초 뒤 설정 창을 PNG로 저장하고 끝납니다.
+Windows 앱은 macOS에서도 빌드하고 실행됩니다(`cd windows-agent && cargo run`). 키보드·마우스 조작만 빠지며, 디버그 빌드는 `LiteBridge-dev` 폴더를 따로 씁니다. `LITEBRIDGE_SCREENSHOT=<png 경로>`를 주면 4.5초 뒤 설정 창을 PNG로 저장하고 끝납니다. `LITEBRIDGE_PAGE`(`hub`, `devices`, `sharing`, `control`, `shortcuts`, `app`)로 처음 보일 페이지를 고릅니다.
 
 개발용 Mac 앱은 `LITEBRIDGE_DEV=1 mac-agent/scripts/build-app.sh`로 만듭니다. 번들 ID와 Keychain 항목이 따로라서 쓰고 있는 앱을 건드리지 않습니다.
 

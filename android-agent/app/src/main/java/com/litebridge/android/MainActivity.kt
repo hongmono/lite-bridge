@@ -215,7 +215,7 @@ class MainActivity : Activity() {
     private fun deviceRow(device: Device) = LinearLayout(this).apply {
         val p = ui.palette
         gravity = Gravity.CENTER_VERTICAL
-        val kind = if (device.platform == "mac") "Mac" else "휴대폰"
+        val kind = when (device.platform) { "mac" -> "Mac"; "windows" -> "PC"; else -> "휴대폰" }
         addView(ui.column(2, ui.text(device.label, 15f, bold = true), ui.text(kind, 13f, p.muted)),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(ui.dot(if (device.online) p.ok else p.muted))

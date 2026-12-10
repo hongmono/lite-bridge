@@ -201,7 +201,7 @@ private struct DevicesSection: View {
             }
             ForEach(bridge.otherDevices) { device in
                 HStack {
-                    Image(systemName: device.platform == "mac" ? "laptopcomputer" : "smartphone")
+                    Image(systemName: device.platform == "android" ? "smartphone" : device.platform == "windows" ? "pc" : "laptopcomputer")
                         .frame(width: 20)
                     Text(device.label)
                     Spacer()

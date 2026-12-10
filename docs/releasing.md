@@ -1,6 +1,6 @@
 # Releasing
 
-Releases are built only by [`.github/workflows/release.yml`](../.github/workflows/release.yml), on GitHub-hosted standard runners. Nobody uploads a locally built file.
+From the release after 0.6.0, releases are built only by [`.github/workflows/release.yml`](../.github/workflows/release.yml), on GitHub-hosted standard runners, and nobody uploads a locally built file. 0.6.0 and earlier were built on the maintainer's Mac.
 
 1. Bump the version everywhere: `version` in `windows-agent/Cargo.toml`, `versionName` and `versionCode` in `android-agent/app/build.gradle.kts`, and the `LITEBRIDGE_VERSION` default in `mac-agent/scripts/build-app.sh` and `build-dmg.sh`. `scripts/check-version.sh` checks that they agree.
 2. Merge to `main`, then push a tag: `git tag v0.7.0 && git push origin v0.7.0`.
@@ -14,7 +14,7 @@ Releases are built only by [`.github/workflows/release.yml`](../.github/workflow
 
 The in-app updaters depend on these names: the Mac and Android apps take the first `.dmg` and `.apk` of the latest release, the Windows app looks for an `.exe`, and the Mac installs only when the tag matches the app version. A release must always carry all three files.
 
-Running the workflow by hand (**Actions → Release → Run workflow**) builds and checks everything and keeps the files as workflow artifacts, without publishing a release.
+Running the workflow by hand (**Actions → Release → Run workflow**) builds and checks everything, gathers the three files in the publish job and keeps them as workflow artifacts, without publishing a release.
 
 The local scripts (`mac-agent/scripts/build-dmg.sh`, `android-agent/scripts/build-release.sh`, `windows-agent/scripts/build-release.sh`) remain for test builds. The workflow runs the first two itself.
 

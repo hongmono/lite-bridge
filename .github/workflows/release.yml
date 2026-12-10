@@ -223,7 +223,6 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag'
     needs: [version, mac, android, windows]
     runs-on: ubuntu-24.04
     permissions:
@@ -234,14 +233,26 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{mac,android}"
+          name: mac
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android
+          path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ env.WINDOWS_ARTIFACT }}
           path: dist
+      - name: List the release files
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          files=("LiteBridge-$VERSION.dmg" "LiteBridge-$VERSION.apk" "LiteBridge-$VERSION-windows.exe")
+          ls -l "${files[@]}"
+          sha256sum "${files[@]}" | tee SHA256SUMS.txt
+      # Only a pushed tag publishes; a manual run stops here.
       - name: Publish the GitHub Release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -250,8 +261,6 @@ jobs:
           set -euo pipefail
           cd dist
           files=("LiteBridge-$VERSION.dmg" "LiteBridge-$VERSION.apk" "LiteBridge-$VERSION-windows.exe")
-          ls -l "${files[@]}"
-          sha256sum "${files[@]}" | tee SHA256SUMS.txt
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" SHA256SUMS.txt --clobber
           else

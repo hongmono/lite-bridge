@@ -138,11 +138,11 @@ docker compose exec hub bun src/main.ts device remove galaxy-z-fold8
 
 ## 3. Windows 앱
 
-1. [Releases](https://github.com/hongmono/lite-bridge/releases/latest)에서 `LiteBridge-<버전>-windows.exe`를 받아 원하는 폴더(예: `%LOCALAPPDATA%\LiteBridge`)에 두고 실행합니다. 서명하지 않은 실행 파일이라 SmartScreen이 막으면 **추가 정보** → **실행**을 누릅니다.
+1. [Releases](https://github.com/hongmono/lite-bridge/releases/latest)에서 `LiteBridge-<버전>-windows.exe`를 받아 원하는 폴더(예: `%LOCALAPPDATA%\LiteBridge`)에 두고 실행합니다. 아직 서명하지 않은 실행 파일이라(SignPath로 Windows 서명을 준비 중입니다. [Code signing policy](#code-signing-policy) 참고) SmartScreen이 막으면 **추가 정보** → **실행**을 누릅니다.
 2. 설정 창에 허브 주소를 넣고 **연결**을 누릅니다. 기기 이름은 컴퓨터 이름이 기본값입니다.
 3. 설정 창을 닫아도 알림 영역(시계 옆) 아이콘으로 계속 동작합니다. 아이콘을 누르면 설정 창이, 오른쪽 클릭하면 메뉴가 열립니다.
 
-> 첫 버전입니다. macOS에서 크로스 빌드하고 허브 통신·조작 흐름은 검증했지만, 실제 Windows에서 키보드·마우스 훅, 알림 영역 아이콘, 클립보드는 아직 돌려 보지 않았습니다. 문제가 생기면 `%APPDATA%\LiteBridge\litebridge.log`를 확인합니다.
+> 첫 버전입니다. 0.6.0 다음 배포본부터는 [GitHub Actions](docs/releasing.md)에서 빌드합니다. 허브 통신·조작 흐름은 검증했지만, 실제 Windows에서 키보드·마우스 훅, 알림 영역 아이콘, 클립보드는 아직 돌려 보지 않았습니다. 문제가 생기면 `%APPDATA%\LiteBridge\litebridge.log`를 확인합니다.
 
 Mac 앱과 기능이 같고, 다른 점은 다음과 같습니다.
 
@@ -222,6 +222,18 @@ Android는 화면 앞에 있는 앱과 키보드에게만 클립보드를 읽게
 
 허브는 스스로 업데이트하지 않습니다. 허브를 바꾼 릴리스면 [허브 설치](#1-허브-설치)대로 다시 빌드합니다.
 
+## 제거 (Uninstall)
+
+먼저 다른 기기의 설정이나 허브의 `device remove <이름>`으로 허브에서 그 기기를 삭제합니다. 그래야 더는 클립보드를 받지 않습니다. 그다음:
+
+| 대상 | 방법 |
+| --- | --- |
+| Windows | 1. 알림 영역 아이콘을 오른쪽 클릭해 **LiteBridge 종료**를 누릅니다. 2. `LiteBridge-<버전>-windows.exe --uninstall`을 실행합니다. 로그인 시 자동 실행 항목(`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `LiteBridge` 값)과 `%APPDATA%\LiteBridge`(설정, 암호화된 허브 연결 정보, 로그, 캐시)를 지웁니다. 3. 실행 파일을 지웁니다. 받은 파일은 `다운로드\LiteBridge`에 남아 있으니 필요 없으면 지웁니다. 이 밖에 시스템에 쓰는 것은 없습니다. 2번을 손으로 하려면 `reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v LiteBridge /f`와 `rmdir /s /q "%APPDATA%\LiteBridge"`를 실행합니다 |
+| Mac | 1. **설정… → 권한과 시작**에서 로그인할 때 자동 실행을 끄고, 메뉴 막대 메뉴에서 **LiteBridge 종료**를 누릅니다. 2. `/Applications/LiteBridge.app`을 휴지통으로 옮깁니다. 시스템 설정 → 일반 → 로그인 항목에 LiteBridge가 남아 있으면 거기서도 뺍니다. 3. 나머지를 지웁니다: `security delete-generic-password -s com.litebridge.mac`(Keychain의 허브 연결 정보, 찾을 수 없다고 나올 때까지 반복), `defaults delete com.litebridge.mac`, `rm -rf ~/Library/Caches/LiteBridge`. 받은 파일은 `~/Downloads/LiteBridge`에 남습니다. 4. 필요하면 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 LiteBridge를 빼거나 `tccutil reset All com.litebridge.mac`을 실행합니다 |
+| Android | LiteBridge 아이콘을 길게 눌러 **앱 정보** → **제거**. 설정, 토큰, 캐시가 함께 지워집니다. Shizuku로 준 가려진 알림 권한도 앱과 함께 사라집니다. 빠른 설정 타일이 남아 있으면 빼 줍니다 |
+| 허브 (Docker) | `hub/`에서 `docker compose down -v`. 허브를 멈추고 `hub-data` 볼륨(기기, 인증서, 파일)을 지웁니다. 그다음 내려받은 저장소를 지웁니다 |
+| 허브 (실행 파일) | `launchctl unload ~/Library/LaunchAgents/com.litebridge.hub.plist` 후 그 plist, 실행 파일, 데이터 디렉터리(`LITEBRIDGE_DATA_DIR`, 예: `~/.lite-bridge`)를 지웁니다 |
+
 ## 문제 해결
 
 | 증상 | 확인할 것 |
@@ -265,15 +277,7 @@ Android는 화면 앞에 있는 앱과 키보드에게만 클립보드를 읽게
 | `windows-agent/` | `cargo test` (프로토콜·키 처리 규칙과, `bun`으로 실제 허브를 띄워 등록·클립보드·파일·인증서·삭제를 확인). 허브 유휴 시간 초과 확인은 `cargo test -- --ignored` |
 | `android-agent/` | `./gradlew :app:testDebugUnitTest` (인증번호 추출 규칙, 업데이트 버전 비교) |
 
-배포 파일은 다음 스크립트로 만듭니다.
-
-| 파일 | 명령 | 필요한 것 |
-| --- | --- | --- |
-| Mac DMG | `mac-agent/scripts/build-dmg.sh` | Developer ID 인증서, 공증용 `notarytool` 키체인 프로필(`LITEBRIDGE_NOTARY_PROFILE`, 기본 `litebridge-notary`) |
-| Windows EXE | `windows-agent/scripts/build-release.sh` | `rustup target add x86_64-pc-windows-gnu`, `brew install mingw-w64`. macOS에서 크로스 빌드합니다 |
-| Android APK | `android-agent/scripts/build-release.sh` | 저장소 밖 서명 키(`LITEBRIDGE_KEYSTORE`)와 Keychain의 비밀번호 |
-
-앱의 업데이트는 최신 릴리스에서 `.dmg`와 `.apk`로 끝나는 첫 파일을 받고, Windows 앱은 `.exe` 파일이 있을 때만 알립니다. DMG 안의 앱 이름은 `LiteBridge.app`이어야 하고, 태그(`v0.5.2`)와 앱 버전이 같아야 Mac이 설치합니다. 버전을 올릴 때는 `LITEBRIDGE_VERSION`, `android-agent/app/build.gradle.kts`의 `versionName`·`versionCode`, `windows-agent/Cargo.toml`의 `version`을 함께 올립니다.
+0.6.0 다음 릴리스부터 배포는 버전 태그를 푸시하면 GitHub Actions가 빌드해 릴리스에 올립니다. 절차, 앱 업데이트가 기대하는 파일 이름, 워크플로에 필요한 시크릿은 [docs/releasing.md](docs/releasing.md)에 있습니다. `scripts/check-version.sh`가 모든 앱의 버전이 같은지 확인합니다. 로컬 시험 빌드는 `mac-agent/scripts/build-dmg.sh`, `android-agent/scripts/build-release.sh`, `windows-agent/scripts/build-release.sh`(macOS에서 크로스 빌드, `rustup target add x86_64-pc-windows-gnu`, `brew install mingw-w64` 필요)로 합니다.
 
 Windows 앱은 macOS에서도 빌드하고 실행됩니다(`cd windows-agent && cargo run`). 키보드·마우스 조작만 빠지며, 디버그 빌드는 `LiteBridge-dev` 폴더를 따로 씁니다. `LITEBRIDGE_SCREENSHOT=<png 경로>`를 주면 4.5초 뒤 설정 창을 PNG로 저장하고 끝납니다. `LITEBRIDGE_PAGE`(`hub`, `devices`, `sharing`, `control`, `shortcuts`, `app`)로 처음 보일 페이지를 고릅니다.
 
@@ -282,6 +286,27 @@ Windows 앱은 macOS에서도 빌드하고 실행됩니다(`cd windows-agent && 
 인증번호 추출은 인증 키워드와 4~8자리 숫자가 숫자 아닌 글자 40자 안에 함께 있을 때만 잡습니다. 날짜, 전화번호, 금액, 시각은 먼저 가린 뒤 찾습니다.
 
 토큰, `config.json`, 인증서, 서명 키는 커밋하지 않습니다(`.gitignore`).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+(SignPath.io가 무료 코드 서명을, SignPath Foundation이 인증서를 제공합니다.) SignPath Foundation이 프로젝트를 승인하면 Windows 앱에 적용되며, 그 전까지 Windows exe는 서명되지 않은 상태입니다. Mac 앱은 관리자 본인의 Apple Developer ID로 서명하고 Apple 공증을 받으며, Android 앱은 관리자 본인의 릴리스 키로 서명합니다.
+
+0.6.0 다음 릴리스부터 모든 배포 파일은 GitHub 호스팅 러너에서 [릴리스 워크플로](.github/workflows/release.yml)가 이 저장소의 소스로 빌드하며([docs/releasing.md](docs/releasing.md)), 개인 컴퓨터에서 만든 파일은 배포하지 않습니다. 0.6.0까지는 관리자의 Mac에서 빌드했습니다.
+
+역할:
+
+| 역할 | 구성원 |
+| --- | --- |
+| 커미터·리뷰어 | [hongmono](https://github.com/hongmono) (소유자). 다른 사람의 변경은 풀 리퀘스트로 받아 소유자가 리뷰합니다 |
+| 승인자 | [hongmono](https://github.com/hongmono) (소유자). 모든 서명 요청을 직접 승인합니다 |
+
+### 개인정보 처리 (Privacy statement)
+
+LiteBridge에는 자체 서버, 계정, 분석, 오류 보고가 없습니다. 클립보드 내용, 인증번호, 파일, 기기 이름은 사용자가 직접 운영하는 허브로만 가고, 그 허브를 거쳐 같은 허브에 등록한 다른 기기로만 갑니다.
+
+그 밖의 네트워크 요청은 업데이트 확인뿐입니다. 각 앱은 12시간마다 GitHub(`api.github.com`)에 최신 LiteBridge 릴리스를 묻고, 업데이트를 설치할 때 `github.com`에서 받습니다. 이 요청에는 클립보드 내용, 인증번호, 파일, 기기 이름이 담기지 않으며, GitHub는 일반 HTTPS 요청(IP 주소와 클라이언트 User-Agent, Windows는 앱 버전 포함)만 봅니다. [GitHub 개인정보 처리방침](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)이 적용됩니다. Mac과 Windows는 설정에서 자동 확인을 끌 수 있고, Android 앱은 항상 확인합니다.
 
 ## 라이선스
 

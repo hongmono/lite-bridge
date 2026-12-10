@@ -79,6 +79,10 @@ pub fn fatal(message: &str) {
     eprintln!("{message}");
 }
 
+pub fn notice(message: &str) {
+    println!("{message}");
+}
+
 fn replay_script(config: CaptureConfig, events: UnboundedSender<InputEvent>) {
     let key = |code: u16, scan: u16, down: bool| RawInput::Key {
         vk: code,

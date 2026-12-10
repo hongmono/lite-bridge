@@ -207,11 +207,11 @@ Good to know:
 
 ## 3. Windows app
 
-1. Download `LiteBridge-<version>-windows.exe` from [Releases](https://github.com/hongmono/lite-bridge/releases/latest), put it in a folder such as `%LOCALAPPDATA%\LiteBridge`, and run it. The executable is unsigned; if SmartScreen blocks it, choose **More info** → **Run anyway**.
+1. Download `LiteBridge-<version>-windows.exe` from [Releases](https://github.com/hongmono/lite-bridge/releases/latest), put it in a folder such as `%LOCALAPPDATA%\LiteBridge`, and run it. The executable is unsigned for now (Windows signing is being set up through SignPath; see [Code signing policy](#code-signing-policy)); if SmartScreen blocks it, choose **More info** → **Run anyway**.
 2. Enter the hub address and press **Connect**. The device name defaults to the computer's name.
 3. Closing the settings window leaves the app running in the notification area. Click the icon for settings, right-click for the menu.
 
-> This is the first Windows release. It is cross-built on macOS, and the hub protocol and control flow are tested against a real hub, but keyboard and mouse hooks, the tray icon and the clipboard have not yet run on real Windows. If something goes wrong, check `%APPDATA%\LiteBridge\litebridge.log`.
+> This is the first Windows release. Releases after 0.6.0 are built by [GitHub Actions](docs/releasing.md), and the hub protocol and control flow are tested against a real hub, but keyboard and mouse hooks, the tray icon and the clipboard have not yet run on real Windows. If something goes wrong, check `%APPDATA%\LiteBridge\litebridge.log`.
 
 It works like the Mac app, with these differences:
 
@@ -292,6 +292,18 @@ The apps check the latest GitHub release every 12 hours and notify you once when
 
 The hub does not update itself. When a release changes the hub, rebuild it as in [Hub](#1-hub).
 
+## Uninstall
+
+First remove the device from the hub, from another device's settings or with `device remove <name>` on the hub, so it no longer receives your clipboard. Then:
+
+| Where | Steps |
+| --- | --- |
+| Windows | 1. Right-click the tray icon and choose **Quit LiteBridge** (LiteBridge 종료). 2. Run `LiteBridge-<version>-windows.exe --uninstall`. It removes the start-at-login entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `LiteBridge`) and `%APPDATA%\LiteBridge` (settings, sealed hub link, log, cache). 3. Delete the exe. Received files stay in `Downloads\LiteBridge` until you delete them. LiteBridge writes nothing else to the system. To do step 2 by hand: `reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v LiteBridge /f` and `rmdir /s /q "%APPDATA%\LiteBridge"` |
+| Mac | 1. In **Settings… → Permissions & startup**, turn off open at login, then choose **Quit LiteBridge** (LiteBridge 종료) in the menu bar menu. 2. Move `/Applications/LiteBridge.app` to the Trash, and if LiteBridge still shows in System Settings → General → Login Items, remove it there. 3. Remove the rest: `security delete-generic-password -s com.litebridge.mac` (the hub link in the Keychain; repeat until it reports nothing found), `defaults delete com.litebridge.mac`, `rm -rf ~/Library/Caches/LiteBridge`. Received files stay in `~/Downloads/LiteBridge` until you delete them. 4. Optionally remove LiteBridge from System Settings → Privacy & Security → Accessibility, or run `tccutil reset All com.litebridge.mac` |
+| Android | Long-press LiteBridge → **App info** → **Uninstall**. Android deletes its settings, token and cache with it. If you granted the hidden-notification permission through Shizuku, it goes away with the app. Remove the quick settings tile if it stays |
+| Hub (Docker) | In `hub/`: `docker compose down -v` stops the hub and deletes the `hub-data` volume (devices, certificate, files). Then delete the clone |
+| Hub (binary) | `launchctl unload ~/Library/LaunchAgents/com.litebridge.hub.plist`, delete that plist, the binary and the data directory (`LITEBRIDGE_DATA_DIR`, for example `~/.lite-bridge`) |
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -335,21 +347,34 @@ The wire format is in [docs/protocol.md](docs/protocol.md).
 | `windows-agent/` | `cargo test` (protocol and key rules, plus a real hub started with `bun` for enrollment, clipboard, files, certificates and removal). Hub idle timeout: `cargo test -- --ignored` |
 | `android-agent/` | `./gradlew :app:testDebugUnitTest` (code extraction rules, update version comparison) |
 
-Release builds:
-
-| File | Command | Needs |
-| --- | --- | --- |
-| Mac DMG | `mac-agent/scripts/build-dmg.sh` | A Developer ID certificate and a `notarytool` keychain profile (`LITEBRIDGE_NOTARY_PROFILE`, default `litebridge-notary`) |
-| Windows EXE | `windows-agent/scripts/build-release.sh` | `rustup target add x86_64-pc-windows-gnu`, `brew install mingw-w64`. Cross-built on macOS |
-| Android APK | `android-agent/scripts/build-release.sh` | A signing key outside the repo (`LITEBRIDGE_KEYSTORE`) and its password in the Keychain |
-
-The apps' updaters take the first `.dmg` and `.apk` in the latest release; the Windows app notifies only when an `.exe` is present. The app inside the DMG must be named `LiteBridge.app`, and the tag (`v0.5.2`) must match the app version for the Mac to install it. When bumping the version, update `LITEBRIDGE_VERSION`, `versionName` and `versionCode` in `android-agent/app/build.gradle.kts`, and `version` in `windows-agent/Cargo.toml` together.
+From the release after 0.6.0, releases are built and published by GitHub Actions when a version tag is pushed. The steps, the files the in-app updaters expect, and the secrets the workflow needs are in [docs/releasing.md](docs/releasing.md). `scripts/check-version.sh` checks that every app carries the same version. For a local test build, use `mac-agent/scripts/build-dmg.sh`, `android-agent/scripts/build-release.sh` or `windows-agent/scripts/build-release.sh` (cross-builds from macOS with `rustup target add x86_64-pc-windows-gnu` and `brew install mingw-w64`).
 
 The Windows app also builds and runs on macOS (`cd windows-agent && cargo run`), without keyboard and mouse control. Debug builds use a separate `LiteBridge-dev` folder. `LITEBRIDGE_SCREENSHOT=<png path>` saves the settings window as a PNG after 4.5 seconds and exits; `LITEBRIDGE_PAGE` (`hub`, `devices`, `sharing`, `control`, `shortcuts`, `app`) picks the first page shown.
 
 A development Mac app comes from `LITEBRIDGE_DEV=1 mac-agent/scripts/build-app.sh`. It uses its own bundle ID and Keychain item, so it leaves your installed app alone.
 
 Tokens, `config.json`, certificates and signing keys are never committed (`.gitignore`).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+This applies to the Windows app once the SignPath Foundation approves the project; until then the Windows exe is unsigned. The Mac app is signed with the maintainer's own Apple Developer ID and notarized by Apple, and the Android app is signed with the maintainer's own release key.
+
+From the release after 0.6.0, every release file is built from this repository by the [release workflow](.github/workflows/release.yml) on GitHub-hosted runners ([docs/releasing.md](docs/releasing.md)), and nothing built on a personal computer is published. 0.6.0 and earlier were built on the maintainer's Mac.
+
+Team roles:
+
+| Role | Members |
+| --- | --- |
+| Committers and reviewers | [hongmono](https://github.com/hongmono) (owner). Changes from anyone else come as pull requests and are reviewed by the owner |
+| Approvers | [hongmono](https://github.com/hongmono) (owner). Every signing request is approved by hand |
+
+### Privacy statement
+
+LiteBridge has no server, account, analytics or crash reporting of its own. Clipboard contents, verification codes, files and device names go only to the hub that you run yourself, and through it to the other devices you enrolled on that hub. See [Security & privacy](#security--privacy) for exactly what is sent.
+
+The only other network request is the update check: every 12 hours each app asks GitHub (`api.github.com`) for the latest LiteBridge release, and installing an update downloads it from `github.com`. These requests carry no clipboard contents, codes, files or device names; GitHub sees an ordinary HTTPS request (your IP address and the client's User-Agent, which on Windows includes the app version), under [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement). On Mac and Windows you can turn automatic checks off in settings; the Android app always checks.
 
 ## License
 

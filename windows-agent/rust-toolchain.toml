@@ -1,0 +1,6 @@
+# Pinned so local and CI release builds use the same compiler.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"]

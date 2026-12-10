@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         render(bridge.state)
         bridge.start()
-        if bridge.link == nil { openSettings() }
+        if bridge.link == nil || ProcessInfo.processInfo.environment["LITEBRIDGE_SNAPSHOT"] != nil { openSettings() }
     }
 
     /// Opening the app again (Finder, Launchpad, Spotlight) shows settings, since it has no window otherwise.
@@ -162,7 +162,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if settingsWindow == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(bridge: bridge)))
             window.title = "LiteBridge 설정"
-            window.styleMask = [.titled, .closable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            // The page draws its own sidebar and title bar under the window buttons, as System Settings does.
+            // An empty toolbar only makes the title bar as tall as System Settings'.
+            window.toolbar = NSToolbar()
+            window.toolbarStyle = .unified
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.setContentSize(NSSize(width: 780, height: 560))
             window.isReleasedWhenClosed = false
             settingsWindow = window
         }

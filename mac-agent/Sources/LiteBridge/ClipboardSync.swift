@@ -26,7 +26,7 @@ final class ClipboardSync {
     private let hub: HubClient
     private let notify: (_ title: String, _ body: String) -> Void
     private var lastChangeCount: Int
-    private var echo = EchoGuard()
+    private var lastSynced = LastSyncedClip()
     private var otpClearTimer: Timer?
     private var pollTimer: Timer?
 
@@ -76,7 +76,8 @@ final class ClipboardSync {
             sendFile { try FileTransfer.prepare(png: png) }
         } else if features.text, let text = pasteboard.string(forType: .string), !text.isEmpty, text.utf8.count <= maxTextBytes {
             let clip = ClipText(text: text)
-            guard !echo.isEcho(clip.sha256) else { return }
+            guard !lastSynced.isSame(clip.sha256), case .connected = hub.state else { return }
+            lastSynced.note(clip.sha256)
             hub.send(encodeClipText(clip))
         }
     }
@@ -94,18 +95,20 @@ final class ClipboardSync {
         return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
     }
 
-    /// Zipping and hashing run off the main thread; the echo check and the offer go back on it.
+    /// Zipping and hashing run off the main thread; the repeat check and the offer go back on it.
     private func sendFile(_ prepare: @escaping @Sendable () throws -> PreparedFile) {
         Task {
             do {
                 let file = try await Task.detached(operation: prepare).value
-                guard !echo.isEcho(file.sha256) else { return }
+                guard !lastSynced.isSame(file.sha256) else { return }
+                lastSynced.note(file.sha256)
                 let id = UUID().uuidString.lowercased()
                 guard let request = hub.request(path: "v1/files/\(id)") else { return }
                 try await FileTransfer.upload(file, as: id, request: request, session: hub.session)
                 let offer = FileOffer(id: id, sha256: file.sha256, filename: file.filename, mimeType: file.mimeType, size: file.size)
                 hub.send(encodeFileOffer(offer))
             } catch {
+                lastSynced.forget()
                 notify("파일을 보내지 못했습니다", error.localizedDescription)
             }
         }
@@ -113,7 +116,7 @@ final class ClipboardSync {
 
     func apply(_ clip: ClipText, senderLabel: String) {
         guard !paused, features.text else { return }
-        echo.noteReceived(clip.sha256)
+        lastSynced.note(clip.sha256)
         pasteboard.clearContents()
         pasteboard.setString(clip.text, forType: .string)
         lastChangeCount = pasteboard.changeCount
@@ -142,7 +145,7 @@ final class ClipboardSync {
 
     /// Images also go on as image data, so apps that paste pictures (Slack, browsers) get pixels, not a file icon.
     private func write(fileAt url: URL, mimeType: String, hash: String) {
-        echo.noteReceived(hash)
+        lastSynced.note(hash)
         let item = NSPasteboardItem()
         item.setString(url.absoluteString, forType: .fileURL)
         if let type = UTType(mimeType: mimeType), type.conforms(to: .image), let data = try? Data(contentsOf: url) {
@@ -164,7 +167,7 @@ final class ClipboardSync {
 
     func apply(_ otp: OtpDetected, senderLabel: String) {
         guard features.otp else { return }
-        echo.noteReceived(sha256(otp.code))
+        lastSynced.note(sha256(otp.code))
         pasteboard.clearContents()
         pasteboard.setString(otp.code, forType: .string)
         let changeCount = pasteboard.changeCount

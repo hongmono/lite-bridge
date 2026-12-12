@@ -24,12 +24,17 @@ check(clip.sha256 == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e7304336293
 check(InboundFrame.parse(Data(encodeClipText(clip).utf8)) == .clipText(clip), "encoded CLIP_TEXT round trips")
 check(InboundFrame.parse(Data(#"{"type":"CLIP_TEXT","id":"1","sha256":"x","text":"\#(String(repeating: "a", count: maxTextBytes + 1))","ts":1}"#.utf8)) == nil, "oversized text rejected")
 
-var guardian = EchoGuard(window: 3)
+var lastSynced = LastSyncedClip(window: 600)
 let t0 = Date(timeIntervalSince1970: 1000)
-guardian.noteReceived("abc", at: t0)
-check(guardian.isEcho("abc", at: t0.addingTimeInterval(2)), "echo inside window")
-check(!guardian.isEcho("other", at: t0.addingTimeInterval(2)), "other hash is not an echo")
-check(!guardian.isEcho("abc", at: t0.addingTimeInterval(4)), "echo expires after window")
+check(!lastSynced.isSame("abc", at: t0), "nothing synced yet")
+lastSynced.note("abc", at: t0)
+check(lastSynced.isSame("abc", at: t0.addingTimeInterval(300)), "same value written back minutes later is not sent again")
+check(!lastSynced.isSame("other", at: t0.addingTimeInterval(1)), "a new value goes out")
+check(!lastSynced.isSame("abc", at: t0.addingTimeInterval(601)), "same value goes out again after the window")
+lastSynced.note("other", at: t0.addingTimeInterval(2))
+check(!lastSynced.isSame("abc", at: t0.addingTimeInterval(3)), "earlier value goes out again once another one synced")
+lastSynced.forget()
+check(!lastSynced.isSame("other", at: t0.addingTimeInterval(3)), "forgotten value goes out again")
 
 let offerJSON = #"{"type":"CLIP_FILE_OFFER","id":"660e8400-e29b-41d4-a716-446655440111","sha256":"ab","filename":"../../.ssh/id_rsa","mimeType":"text/plain","size":12,"ts":1,"from":"fold8"}"#
 if case .fileOffer(let offer) = InboundFrame.parse(Data(offerJSON.utf8)) {
